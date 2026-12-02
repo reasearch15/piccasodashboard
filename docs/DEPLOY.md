@@ -85,6 +85,14 @@ What it does, in order. It stops at the first problem.
 
 Logs go to `/var/log/picasso-dashboard-deploy/`. The last deployed revision is recorded in `/var/lib/picasso-dashboard-deploy/`.
 
+### Frontend caching
+
+The server loads both HTML templates and their static files at startup. It hashes them together with the backend JavaScript and serves the assets under `/assets/<release>/<file>`. The release path changes when the frontend or backend source changes.
+
+Dashboard and login HTML, redirects, and legacy unversioned assets use `private, no-store, max-age=0` for browsers and `Cloudflare-CDN-Cache-Control: no-store` at the edge. Versioned JavaScript and CSS can be cached for one year. Keep Cloudflare rules for this hostname aligned with those origin headers, especially any HTML cache or Browser Cache TTL overrides.
+
+On a version mismatch the server rejects the browser's API request before handling it. The browser reloads the page without retrying the original action. A deployment preserves existing sessions.
+
 Exit codes:
 
 | Code | Meaning |

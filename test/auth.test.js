@@ -478,3 +478,84 @@ describe('20. Existing dashboard behaviour is unchanged (via API, seed demo data
     assert.equal((await staff.get('/api/session')).status, 200);
   });
 });
+
+it('revalidates the dashboard and binds versioned assets to the current backend release', async t => {
+  const os = require('node:os');
+  const { createApp } = require('../server/app');
+  const { initAdmin } = require('../server/accounts');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'picasso-frontend-'));
+  let app;
+  t.after(async () => {
+    await app?.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const config = loadConfig({ PICASSO_DATA_DIR: path.join(tmp, 'data'), PICASSO_LOG_REQUESTS: 'false' });
+  const publicDir = path.join(tmp, 'public');
+  fs.cpSync(config.publicDir, publicDir, { recursive: true });
+  config.publicDir = publicDir;
+  const assetUrls = html => [...html.matchAll(/(?:src|href)="(\/assets\/([a-f0-9]{64})\/[^"]+)"/g)];
+  const boot = async (port = 0) => {
+    const app = createApp(config);
+    app.server.maxRequestsPerSocket = 1;
+    await new Promise(resolve => app.server.listen(port, '127.0.0.1', resolve));
+    return app;
+  };
+
+  app = await boot();
+  const port = app.server.address().port;
+  const client = () => new Client('http://127.0.0.1:' + port);
+  const anon = client();
+  const admin = client();
+  const staff = client();
+  const adminPassword = randomPassword();
+  const staffPassword = randomPassword();
+  await initAdmin(app.accounts, config.adminUsername, adminPassword);
+  assert.equal((await admin.login(config.adminUsername, adminPassword)).status, 200);
+  assert.equal((await admin.post('/api/staff', { username: 'release-reviewer', password: staffPassword })).status, 201);
+  assert.equal((await staff.login('release-reviewer', staffPassword)).status, 200);
+
+  const login = await anon.get('/login');
+  const first = await staff.get('/');
+  for (const page of [login, first]) {
+    assert.match(page.headers.get('cache-control'), /private, no-store/);
+    assert.equal(page.headers.get('cloudflare-cdn-cache-control'), 'no-store');
+  }
+  const firstUrls = assetUrls(first.text);
+  assert.equal(firstUrls.length, 4);
+  assert.equal(assetUrls(login.text).length, 3);
+  assert.equal(new Set([...firstUrls, ...assetUrls(login.text)].map(m => m[2])).size, 1);
+  const [, oldUrl, oldVersion] = firstUrls.find(m => m[1].endsWith('/app.js'));
+  const immutable = await anon.get(oldUrl);
+  assert.match(immutable.headers.get('cache-control'), /max-age=31536000, immutable/);
+  assert.equal(immutable.headers.get('cloudflare-cdn-cache-control'), 'public, max-age=31536000');
+  assert.match((await anon.get('/app.js')).headers.get('cache-control'), /no-store/);
+
+  fs.appendFileSync(path.join(publicDir, 'app.js'), '\n// Second release fixture\n');
+  assert.equal((await anon.get(oldUrl)).text, immutable.text, 'the running release pins asset bytes');
+  await app.close();
+  app = null;
+  app = await boot(port);
+
+  const second = await staff.get('/');
+  assert.equal(second.status, 200, 'the original staff session survives the release');
+  const secondUrls = assetUrls(second.text);
+  const [, newUrl, newVersion] = secondUrls.find(m => m[1].endsWith('/app.js'));
+  assert.notEqual(newVersion, oldVersion);
+  assert.ok(secondUrls.every(m => m[2] === newVersion));
+  assert.match((await anon.get(newUrl)).text, /Second release fixture/);
+  const staleAsset = await anon.get(oldUrl);
+  assert.equal(staleAsset.status, 404);
+  assert.match(staleAsset.headers.get('cache-control'), /no-store/);
+
+  const stale = { headers: { 'X-Picasso-Frontend': oldVersion } };
+  const current = { headers: { 'X-Picasso-Frontend': newVersion } };
+  const outdated = await staff.post('/api/payments/p1/delete', {}, stale);
+  assert.equal(outdated.status, 409);
+  assert.equal(outdated.json.code, 'frontend_outdated');
+  assert.equal((await staff.get('/api/session', current)).json.user.role, 'staff');
+  const payments = await staff.get('/api/payments', current);
+  assert.ok(payments.json.payments.some(p => p.id === 'p1' && p.status === 'pending' && p.history));
+  assert.equal((await staff.get('/api/trash', current)).status, 403);
+  assert.equal((await staff.post('/api/payments/p1/restore', {}, current)).status, 403);
+  assert.equal((await admin.get('/api/trash', current)).status, 200);
+});

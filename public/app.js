@@ -2,11 +2,30 @@
 // All data comes from the server and is authorized there. The CSRF token is
 // held in memory only and never persisted in browser storage.
 const METHODS=['Venmo','Chime'],$=id=>document.getElementById(id),money=c=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100),stamp=x=>x?new Date(x).toLocaleString([],{dateStyle:'medium',timeStyle:'short'}):'—',safe=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const frontendRelease = new URL(document.currentScript.src).pathname.split('/')[2];
 let session=null,page='payments',view={},pendingPreview=null,resetTarget=null;
 const admin=()=>session?.user.role==='admin',restricted=p=>['calculations','settlements','staff','trash','attention'].includes(p);
 function note(s){$('notice').textContent=s;$('notice').classList.remove('hidden');clearTimeout(note.t);note.t=setTimeout(()=>$('notice').classList.add('hidden'),4000)}
 
-async function api(path,{method='GET',body}={}){const headers={Accept:'application/json'};if(method!=='GET'){headers['Content-Type']='application/json';headers['X-CSRF-Token']=session?.csrfToken||''}const r=await fetch(path,{method,headers,credentials:'same-origin',body:method==='GET'?undefined:JSON.stringify(body??{})});if(r.status===401){location.replace('/login');throw new Error('Your session has ended. Please log in again.')}const data=r.status===204?null:await r.json().catch(()=>null);if(!r.ok)throw new Error(data?.error||`Request failed (${r.status}).`);return data}
+async function api(path, { method = 'GET', body } = {}) {
+  const headers = { Accept: 'application/json' };
+  if (frontendRelease) headers['X-Picasso-Frontend'] = frontendRelease;
+  if (method !== 'GET') {
+    headers['Content-Type'] = 'application/json';
+    headers['X-CSRF-Token'] = session?.csrfToken || '';
+  }
+  const r = await fetch(path, {
+    method, headers, credentials: 'same-origin', body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+  });
+  if (r.status === 401) {
+    location.replace('/login');
+    throw new Error('Your session has ended. Please log in again.');
+  }
+  const data = r.status === 204 ? null : await r.json().catch(() => null);
+  if (r.status === 409 && data?.code === 'frontend_outdated') location.reload();
+  if (!r.ok) throw new Error(data?.error || 'Request failed (' + r.status + ').');
+  return data;
+}
 
 const historyLabels = {
   likely_ours: 'Likely Ours', likely_not_ours: 'Likely Not Ours',

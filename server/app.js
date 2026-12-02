@@ -1,7 +1,5 @@
 'use strict';
 const http = require('node:http');
-const fs = require('node:fs');
-const path = require('node:path');
 const crypto = require('node:crypto');
 const { openAuthDb, openLedgerDb } = require('./db');
 const { Accounts, publicUser } = require('./accounts');
@@ -10,6 +8,7 @@ const { LoginLimiter } = require('./rate-limit');
 const { EventHub } = require('./events');
 const { TelegramApi } = require('./telegram/api');
 const { TelegramBot } = require('./telegram/bot');
+const { loadFrontend, UNCACHED, IMMUTABLE } = require('./frontend');
 
 const ADMIN = 'admin';
 const STAFF = 'staff';
@@ -17,16 +16,6 @@ const ANY_USER = [ADMIN, STAFF];
 const ADMIN_ONLY = [ADMIN];
 const MAX_BODY = 16 * 1024;
 const GENERIC_LOGIN_ERROR = 'Invalid username or password.';
-
-// Only these files are ever served; everything else under the project (server
-// code, databases, .env) is unreachable.
-const STATIC_FILES = {
-  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
-  '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
-  '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
-  '/settlement-styles.css': ['settlement-styles.css', 'text/css; charset=utf-8'],
-  '/login.css': ['login.css', 'text/css; charset=utf-8'],
-};
 
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
@@ -42,6 +31,7 @@ class HttpError extends Error {
 }
 
 function createApp(config) {
+  const frontend = loadFrontend(config.publicDir);
   const accounts = new Accounts(openAuthDb(config.dataDir), config);
   const ledger = new DemoLedger(openLedgerDb(config.dataDir, config.ledgerMode), { mode: config.ledgerMode, paymentStartMs: config.paymentStartMs, paymentStartRaw: config.paymentStartRaw });
   const limiter = new LoginLimiter(config.loginLimits);
@@ -372,6 +362,11 @@ function createApp(config) {
     const mutating = req.method !== 'GET';
     if (mutating && !route.webhook) checkOrigin(req);
 
+    const release = req.headers['x-picasso-frontend'];
+    if (release !== undefined && release !== frontend.release) {
+      return send(res, 409, { code: 'frontend_outdated', error: 'The dashboard has been updated. Reload to continue.' });
+    }
+
     const auth = accounts.resolveSession(readCookie(req));
     if (!route.public) {
       if (!auth) throw new HttpError(401, 'Authentication required.');
@@ -386,24 +381,21 @@ function createApp(config) {
     send(res, out.status || 200, out.body, out.headers);
   }
 
-  function serveFile(res, file, type) {
-    fs.readFile(path.join(config.publicDir, file), (e, data) => {
-      if (e) return send(res, 404, { error: 'Not found.' });
-      res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': type, 'Cache-Control': 'no-cache' });
-      res.end(data);
-    });
+  function serveFrontend(res, body, type, cache = UNCACHED) {
+    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': type, ...cache });
+    res.end(body);
   }
 
   function redirect(res, location) {
-    res.writeHead(302, { ...SECURITY_HEADERS, Location: location, 'Cache-Control': 'no-store' });
+    res.writeHead(302, { ...SECURITY_HEADERS, Location: location, ...UNCACHED });
     res.end();
   }
 
   function handlePage(req, res, pathname) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed.' });
     const signedIn = () => Boolean(accounts.resolveSession(readCookie(req)));
-    if (pathname === '/' || pathname === '/index.html') return signedIn() ? serveFile(res, 'index.html', 'text/html; charset=utf-8') : redirect(res, '/login');
-    if (pathname === '/login') return signedIn() ? redirect(res, '/') : serveFile(res, 'login.html', 'text/html; charset=utf-8');
+    if (pathname === '/' || pathname === '/index.html') return signedIn() ? serveFrontend(res, frontend.pages.get('index.html'), 'text/html; charset=utf-8') : redirect(res, '/login');
+    if (pathname === '/login') return signedIn() ? redirect(res, '/') : serveFrontend(res, frontend.pages.get('login.html'), 'text/html; charset=utf-8');
     // Health check for systemd/nginx/monitoring: no data, no auth, just liveness
     // and a trivial read from both databases.
     if (pathname === '/healthz') {
@@ -416,9 +408,10 @@ function createApp(config) {
       }
     }
     if (pathname === '/favicon.ico') { res.writeHead(204, SECURITY_HEADERS); return res.end(); }
-    const file = STATIC_FILES[pathname];
-    if (file) return serveFile(res, file[0], file[1]);
-    send(res, 404, { error: 'Not found.' });
+    const versioned = pathname.startsWith(frontend.versioned);
+    const file = frontend.assets.get(pathname.slice(versioned ? frontend.versioned.length : 1));
+    if (file) return serveFrontend(res, file.body, file.type, versioned ? IMMUTABLE : UNCACHED);
+    send(res, 404, { error: 'Not found.' }, UNCACHED);
   }
 
   const server = http.createServer(async (req, res) => {
