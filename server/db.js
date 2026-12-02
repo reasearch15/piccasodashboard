@@ -215,6 +215,19 @@ const LEDGER_MIGRATIONS = [
   // The event and its original text are kept; it links to the payment created.
   `ALTER TABLE attention_events ADD COLUMN resolution TEXT;
    ALTER TABLE attention_events ADD COLUMN resolved_payment_id TEXT;`,
+  // v8: record new payment decisions without backfilling legacy events.
+  `CREATE TABLE payment_decisions (
+     seq INTEGER PRIMARY KEY,
+     payment_id TEXT NOT NULL,
+     actor_id TEXT NOT NULL,
+     actor_role TEXT NOT NULL CHECK (actor_role IN ('staff', 'admin')),
+     action TEXT NOT NULL CHECK (action IN ('accept', 'not_ours', 'restore')),
+     previous_status TEXT NOT NULL,
+     new_status TEXT NOT NULL,
+     decided_at TEXT NOT NULL,
+     reason TEXT
+   );
+   CREATE INDEX payment_decisions_payment ON payment_decisions(payment_id, action, decided_at);`,
 ];
 
 function migrate(db, migrations) {

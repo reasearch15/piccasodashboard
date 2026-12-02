@@ -77,7 +77,7 @@ describe('Admin & staff authentication (direct API)', () => {
     const before = await admin.get('/api/settlements');
     const denied = [
       ['GET', '/api/trash'], ['GET', '/api/staff'], ['GET', '/api/calculations'], ['GET', '/api/settlements'],
-      ['POST', '/api/payments/p1/delete'], ['POST', '/api/payments/p1/restore'], ['POST', '/api/cashouts/o2/cancel'],
+      ['POST', '/api/payments/p1/restore'], ['POST', '/api/cashouts/o2/cancel'],
       ['POST', '/api/settlements/preview', { paymentId: 'p6' }], ['POST', '/api/settlements', { paymentId: 'p6' }],
       ['POST', '/api/demo/reset'], ['POST', '/api/staff', { username: 'x-staff', password: randomPassword() }],
       ['POST', `/api/staff/${staffId}/disable`], ['POST', `/api/staff/${staffId}/enable`],
@@ -460,7 +460,7 @@ describe('20. Existing dashboard behaviour is unchanged (via API, seed demo data
   });
 
   it('admin trash: delete pending → trash (with admin attribution) → restore', async () => {
-    assert.equal((await staff.post('/api/payments/p3/delete')).status, 403);
+    assert.equal((await staff.post('/api/payments/p3/restore')).status, 403);
     assert.equal((await admin.post('/api/payments/p3/delete')).status, 204);
     assert.ok(!(await staff.get('/api/payments')).json.payments.some(p => p.id === 'p3'));
     const trash = (await admin.get('/api/trash')).json.payments;

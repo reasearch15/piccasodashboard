@@ -81,7 +81,7 @@ function makeInstall({ v2Change = 'touch' } = {}) {
   fs.mkdirSync(p('data'));
   const ledgerDb = openLedgerDb(p('data'), 'production');
   const ledger = new DemoLedger(ledgerDb, { mode: 'production', paymentStartMs: Date.parse('2026-10-13T00:00:00+05:45'), paymentStartRaw: '2026-10-13T00:00:00+05:45' });
-  const u = { id: 'u1', username: 'CharsiNew' };
+  const u = { id: 'u1', username: 'CharsiNew', role: 'admin' };
   ledger.createIncomingPayment({ method: 'Chime', name: 'Real Payer', amountCents: 1400, receivedAt: new Date().toISOString(), chatId: '-1', messageId: 1, parserVersion: 'chime-v1' });
   ledger.acceptPayment(ledger.listPayments()[0].id, u);
   ledger.createCashout({ method: 'Venmo', name: '@payee', amount: '5' }, u);
@@ -93,12 +93,12 @@ function makeInstall({ v2Change = 'touch' } = {}) {
   else {
     const dbjs = path.join(work, 'server', 'db.js');
     // End of LEDGER_MIGRATIONS (its last statement).
-    const anchor = "ADD COLUMN resolved_payment_id TEXT;`,\n];";
+    const anchor = "ON payment_decisions(payment_id, action, decided_at);`,\n];";
     const src = fs.readFileSync(dbjs, 'utf8');
     assert.ok(src.split(anchor).length === 2, 'migration anchor present exactly once');
     const extra = v2Change === 'additive-migration'
-      ? "ADD COLUMN resolved_payment_id TEXT;`,\n  `ALTER TABLE demo_payments ADD COLUMN test_note TEXT;`,\n];"
-      : "ADD COLUMN resolved_payment_id TEXT;`,\n  `UPDATE demo_cashouts SET name = name;`,\n];";
+      ? "ON payment_decisions(payment_id, action, decided_at);`,\n  `ALTER TABLE demo_payments ADD COLUMN test_note TEXT;`,\n];"
+      : "ON payment_decisions(payment_id, action, decided_at);`,\n  `UPDATE demo_cashouts SET name = name;`,\n];";
     fs.writeFileSync(dbjs, src.replace(anchor, extra));
   }
   sh(work, `${git} commit -qam v2 && git push -q origin main`);

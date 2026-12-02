@@ -43,8 +43,15 @@ function seedRecords() {
 const paymentFromRow = r => ({
   id: r.id, method: r.method, name: r.name, amountCents: r.amount_cents, status: r.status,
   receivedAt: r.received_at, acceptedAt: r.accepted_at, acceptedById: r.accepted_by_id, acceptedBy: r.accepted_by, acceptOrder: r.accept_order,
-  deletedAt: r.deleted_at, deletedById: r.deleted_by_id, deletedBy: r.deleted_by,
+  deletedAt: r.deleted_at, deletedById: r.deleted_by_id, deletedBy: r.deleted_by, recipient: r.recipient_tag,
 });
+// Keep punctuation and initials. A display-name match is only historical evidence.
+const normalizeHistoryPart = value => value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();
+function historyKey(p) {
+  const recipient = p.recipient && normalizeHistoryPart(p.recipient);
+  return recipient ? JSON.stringify([p.method, normalizeHistoryPart(p.name), recipient]) : null;
+}
+
 const cashoutFromRow = r => ({
   id: r.id, method: r.method, name: r.name, amountCents: r.amount_cents, status: r.status,
   createdAt: r.created_at, createdById: r.created_by_id, createdBy: r.created_by,
@@ -139,10 +146,24 @@ class DemoLedger {
   // ---- views shared by staff and admin (no totals, no settlement records) --
   listPayments() {
     const s = this.state();
+    const explicit = this.explicitNotOurs();
+    const countsByKey = new Map();
+    for (const p of s.payments) {
+      const key = historyKey(p);
+      if (!key || p.status === 'pending') continue;
+      const counts = countsByKey.get(key) || { accepted: 0, notOurs: 0, legacyDeleted: 0 };
+      if (p.status === 'accepted') counts.accepted++;
+      if (p.status === 'deleted') {
+        counts.notOurs++;
+        if (!explicit.has(JSON.stringify([p.id, p.deletedAt]))) counts.legacyDeleted++;
+      }
+      countsByKey.set(key, counts);
+    }
     return Core.sortPayments(s, s.payments.filter(p => p.status !== 'deleted')).map(p => ({
       id: p.id, method: p.method, name: p.name, amountCents: p.amountCents, status: p.status,
       receivedAt: p.receivedAt, acceptedAt: p.acceptedAt, acceptedById: p.acceptedById, acceptedBy: p.acceptedBy,
       settled: Core.isPaymentSettled(s, p),
+      ...(p.status === 'pending' && { history: this.paymentHistory(countsByKey.get(historyKey(p))) }),
     }));
   }
 
@@ -161,11 +182,36 @@ class DemoLedger {
     }));
   }
 
+  explicitNotOurs() {
+    return new Set(this.db.prepare("SELECT payment_id, decided_at FROM payment_decisions WHERE action = 'not_ours'")
+      .all().map(r => JSON.stringify([r.payment_id, r.decided_at])));
+  }
+
+  paymentHistory(counts = { accepted: 0, notOurs: 0, legacyDeleted: 0 }) {
+    let suggestion = 'insufficient';
+    if (counts.accepted && counts.notOurs) suggestion = 'conflicting';
+    else if (counts.accepted >= 2) suggestion = 'likely_ours';
+    else if (counts.notOurs >= 2) suggestion = 'likely_not_ours';
+    return { ...counts, suggestion };
+  }
+
+  decidePayment(id, user, action, previousStatus, newStatus, sql, error, reason = null) {
+    transaction(this.db, () => {
+      const now = new Date().toISOString();
+      const result = this.db.prepare(sql).run(now, user.id, user.username, id);
+      if (!result.changes) throw err(409, error);
+      this.db.prepare(`INSERT INTO payment_decisions
+        (payment_id, actor_id, actor_role, action, previous_status, new_status, decided_at, reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, user.id, user.role, action, previousStatus, newStatus, now, reason);
+    });
+  }
+
   acceptPayment(id, user) {
-    const r = this.db.prepare(`UPDATE demo_payments SET status = 'accepted', accepted_at = ?, accepted_by_id = ?, accepted_by = ?,
-                                 accept_order = (SELECT COALESCE(MAX(accept_order), 0) + 1 FROM demo_payments)
-                               WHERE id = ? AND status = 'pending'`).run(new Date().toISOString(), user.id, user.username, id);
-    if (!r.changes) throw err(409, 'This payment is no longer pending.');
+    this.decidePayment(id, user, 'accept', 'pending', 'accepted', `
+      UPDATE demo_payments SET status = 'accepted', accepted_at = ?, accepted_by_id = ?, accepted_by = ?,
+        accept_order = (SELECT COALESCE(MAX(accept_order), 0) + 1 FROM demo_payments)
+      WHERE id = ? AND status = 'pending'`, 'This payment is no longer pending.');
   }
 
   // Persists the request first. When `deliver` is set it is also queued in the
@@ -427,21 +473,23 @@ class DemoLedger {
   }
 
   deletePayment(id, user) {
-    const r = this.db.prepare(`UPDATE demo_payments SET status = 'deleted', deleted_at = ?, deleted_by_id = ?, deleted_by = ?
-                               WHERE id = ? AND status = 'pending'`).run(new Date().toISOString(), user.id, user.username, id);
-    if (!r.changes) throw err(409, 'Only pending payments can be deleted.');
+    this.decidePayment(id, user, 'not_ours', 'pending', 'deleted', `
+      UPDATE demo_payments SET status = 'deleted', deleted_at = ?, deleted_by_id = ?, deleted_by = ?
+      WHERE id = ? AND status = 'pending'`, 'Only pending payments can be marked Not Ours.', 'not_ours');
   }
 
   restorePayment(id, user) {
-    const r = this.db.prepare(`UPDATE demo_payments SET status = 'pending', restored_at = ?, restored_by_id = ?, restored_by = ?
-                               WHERE id = ? AND status = 'deleted'`).run(new Date().toISOString(), user.id, user.username, id);
-    if (!r.changes) throw err(409, 'This payment is not in the trash.');
+    this.decidePayment(id, user, 'restore', 'deleted', 'pending', `
+      UPDATE demo_payments SET status = 'pending', restored_at = ?, restored_by_id = ?, restored_by = ?
+      WHERE id = ? AND status = 'deleted'`, 'This payment is no longer marked Not Ours.');
   }
 
   listTrash() {
+    const explicit = this.explicitNotOurs();
     return this.state().payments.filter(p => p.status === 'deleted').map(p => ({
       id: p.id, method: p.method, name: p.name, amountCents: p.amountCents, receivedAt: p.receivedAt,
-      deletedAt: p.deletedAt, deletedById: p.deletedById, deletedBy: p.deletedBy,
+      deletedAt: p.deletedAt, deletedById: p.deletedById, deletedBy: p.deletedBy, recipient: p.recipient,
+      legacyDeleted: !explicit.has(JSON.stringify([p.id, p.deletedAt])),
     }));
   }
 

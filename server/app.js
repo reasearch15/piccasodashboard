@@ -133,8 +133,8 @@ function createApp(config) {
     // Payments (staff + admin)
     { method: 'GET', path: '/api/payments', roles: ANY_USER, handler: () => ({ body: { payments: ledger.listPayments() } }) },
     { method: 'POST', path: '/api/payments/:id/accept', roles: ANY_USER, publish: ['payments'], handler: ({ params, user }) => { ledger.acceptPayment(params.id, user); return { status: 204 }; } },
-    // Payments (admin only)
-    { method: 'POST', path: '/api/payments/:id/delete', roles: ADMIN_ONLY, publish: ['payments'], handler: ({ params, user }) => { ledger.deletePayment(params.id, user); return { status: 204 }; } },
+    { method: 'POST', path: '/api/payments/:id/delete', roles: ANY_USER, publish: ['payments'], handler: ({ params, user }) => { ledger.deletePayment(params.id, user); return { status: 204 }; } },
+    // Payment review and restoration (admin only)
     { method: 'POST', path: '/api/payments/:id/restore', roles: ADMIN_ONLY, publish: ['payments'], handler: ({ params, user }) => { ledger.restorePayment(params.id, user); return { status: 204 }; } },
     { method: 'GET', path: '/api/trash', roles: ADMIN_ONLY, handler: () => ({ body: { payments: ledger.listTrash() } }) },
 

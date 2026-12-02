@@ -224,3 +224,84 @@ describe('Production settlement cutoff', () => {
     });
   }
 });
+
+describe('Payment decisions and recipient-scoped history', () => {
+  for (const method of ['Venmo', 'Chime']) {
+    it(method + ' updates hints through staff decisions, admin restores, and acceptance', async t => {
+      const srv = await startServer(PROD);
+      t.after(() => srv.close());
+      const admin = srv.client();
+      const staff = srv.client();
+      await admin.login(srv.adminUsername, srv.adminPassword);
+      const password = randomPassword();
+      assert.equal((await admin.post('/api/staff', { username: 'reviewer', password })).status, 201);
+      assert.equal((await staff.login('reviewer', password)).status, 200);
+      let messageId = 0;
+      const ingest = (recipient = '$account', name = 'Example Payer', paymentMethod = method) =>
+        srv.ledger.createIncomingPayment({ method: paymentMethod, name, amountCents: 1000,
+          receivedAt: '2026-12-01T00:00:00.000Z', chatId: '-100123', messageId: ++messageId,
+          parserVersion: 'test', recipient });
+      const legacy = ingest().id;
+      srv.ledger.db.prepare("UPDATE demo_payments SET status='deleted', deleted_at=? WHERE id=?")
+        .run('2026-12-01T00:01:00.000Z', legacy);
+      const candidate = ingest('$ACCOUNT', ' example   payer ').id;
+      const explicit = ingest().id;
+      const alternate = ingest('$different').id;
+      const otherMethod = ingest('$account', 'Example Payer', method === 'Venmo' ? 'Chime' : 'Venmo').id;
+      const read = async id => (await staff.get('/api/payments')).json.payments.find(p => p.id === id);
+      const action = (client, id, op) => client.post('/api/payments/' + id + '/' + op);
+      const balances = async () => (await admin.get('/api/calculations')).json.totals;
+      const before = await balances();
+      const raw = srv.ledger.db.prepare('SELECT * FROM demo_payments WHERE id=?');
+      const source = raw.get(explicit);
+      assert.deepEqual((await read(candidate)).history, { accepted: 0, notOurs: 1, legacyDeleted: 1, suggestion: 'insufficient' });
+      assert.equal((await action(staff, explicit, 'delete')).status, 204);
+      assert.equal((await read(candidate)).history.suggestion, 'likely_not_ours');
+      assert.equal((await read(alternate)).history.notOurs, 0);
+      assert.equal((await read(otherMethod)).history.notOurs, 0);
+      const trash = (await admin.get('/api/trash')).json.payments;
+      assert.equal(trash.find(p => p.id === legacy).legacyDeleted, true);
+      assert.equal(trash.find(p => p.id === explicit).legacyDeleted, false);
+      assert.equal(trash.find(p => p.id === explicit).recipient, '$account');
+      assert.equal((await staff.get('/api/trash')).status, 403);
+      assert.equal((await action(staff, explicit, 'restore')).status, 403);
+      assert.equal((await action(admin, explicit, 'restore')).status, 204);
+      assert.equal((await read(candidate)).history.notOurs, 1);
+      assert.equal((await action(admin, explicit, 'delete')).status, 204);
+      assert.equal((await read(candidate)).history.notOurs, 2);
+      assert.equal((await action(admin, explicit, 'restore')).status, 204);
+      const restored = raw.get(explicit);
+      for (const field of ['id', 'received_at', 'source_chat_id', 'source_message_id', 'accept_order']) {
+        assert.equal(restored[field], source[field]);
+      }
+      assert.equal(restored.status, 'pending');
+      assert.equal(srv.ledger.createIncomingPayment({ method, name: 'Example Payer', amountCents: 1000,
+        receivedAt: source.received_at, chatId: source.source_chat_id, messageId: source.source_message_id,
+        parserVersion: 'test', recipient: '$account' }).outcome, 'duplicate');
+      assert.deepEqual(await balances(), before);
+      assert.equal((await action(staff, explicit, 'accept')).status, 204);
+      assert.equal((await read(candidate)).history.suggestion, 'conflicting');
+      assert.equal((await action(admin, legacy, 'restore')).status, 204);
+      assert.equal((await action(staff, legacy, 'accept')).status, 204);
+      assert.equal((await read(candidate)).history.suggestion, 'likely_ours');
+      const newlyArrived = ingest().id;
+      assert.deepEqual((await read(newlyArrived)).history, { accepted: 2, notOurs: 0, legacyDeleted: 0, suggestion: 'likely_ours' });
+
+      const events = srv.ledger.db.prepare('SELECT * FROM payment_decisions WHERE payment_id=? ORDER BY seq').all(explicit);
+      assert.deepEqual(events.map(e => [e.action, e.actor_role, e.previous_status, e.new_status, e.reason]), [
+        ['not_ours', 'staff', 'pending', 'deleted', 'not_ours'], ['restore', 'admin', 'deleted', 'pending', null],
+        ['not_ours', 'admin', 'pending', 'deleted', 'not_ours'], ['restore', 'admin', 'deleted', 'pending', null],
+        ['accept', 'staff', 'pending', 'accepted', null],
+      ]);
+      assert.ok(events.every(e => e.actor_id && Number.isFinite(Date.parse(e.decided_at))));
+
+      const race = await Promise.all([action(staff, candidate, 'accept'), action(admin, candidate, 'delete')]);
+      assert.deepEqual(race.map(r => r.status).sort(), [204, 409]);
+      assert.equal(srv.ledger.db.prepare('SELECT COUNT(*) n FROM payment_decisions WHERE payment_id=?').get(candidate).n, 1);
+      srv.ledger.db.exec("CREATE TRIGGER reject_audit BEFORE INSERT ON payment_decisions BEGIN SELECT RAISE(ABORT, 'test'); END");
+      assert.equal((await action(staff, newlyArrived, 'delete')).status, 500);
+      assert.equal(raw.get(newlyArrived).status, 'pending');
+      assert.equal(srv.ledger.db.prepare('SELECT COUNT(*) n FROM demo_settlements').get().n, 0);
+    });
+  }
+});
