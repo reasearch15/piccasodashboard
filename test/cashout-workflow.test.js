@@ -77,14 +77,13 @@ describe('Outgoing cash-out workflow', () => {
           assert.equal(sends.length, 1);
           assert.equal(String(sends[0].params.chat_id), chat);
           const text = sends[0].params.text;
-          assert.ok(text.startsWith('PICASSO CASH OUT\n'));
+          assert.ok(text.startsWith('!! Cashout Request !!\n'));
           assert.ok(isCashoutRequest(text), 'never read back as a payment in the shared group');
           if (kind.isTest) {
-            assert.match(text, /\nTEST REQUEST: not a real payment, do not send money\n/);
-            assert.match(text, /\nAmount: TEST — \$0\.00\n/);
+            assert.match(text, /\nAmount : TEST — \$0\.00$/);
           } else {
             assert.ok(!/TEST/.test(text));
-            assert.match(text, /\nAmount: \$12\.34\n/);
+            assert.match(text, /\nAmount : \$12\.34$/);
           }
           const v = await view(id);
           assert.deepEqual([v.deliveryStatus, v.isTest, v.amountCents], ['sent', kind.isTest, kind.cents]);
@@ -104,8 +103,8 @@ describe('Outgoing cash-out workflow', () => {
         assert.equal(done, 1, 'exactly one completion');
         await srv.telegram.processOutbox();
         const edit = tg.callsOf('editMessageText').filter(c => c.params.message_id === o.telegramMessageId).at(-1).params;
-        assert.match(edit.text, /Status: COMPLETED/);
-        if (kind.isTest) assert.match(edit.text, /Amount: TEST — \$0\.00/);
+        assert.match(edit.text, /Status : COMPLETED/);
+        if (kind.isTest) assert.match(edit.text, /Amount : TEST — \$0\.00/);
         assert.deepEqual(edit.reply_markup, { inline_keyboard: [] }, 'button removed');
         const after = await totals();
         assert.equal(after.Chime.completedOut - before.Chime.completedOut, kind.isTest ? 0 : kind.cents);
@@ -204,8 +203,8 @@ describe('Outgoing cash-out workflow', () => {
         let v = await view(o.id);
         assert.deepEqual([v.status, v.telegramRemoval], ['cancelled', 'failed']);
         const edit = tg.callsOf('editMessageText').filter(c => c.params.message_id === o.telegramMessageId).at(-1).params;
-        assert.match(edit.text, /Status: CANCELLED/);
-        if (kind.isTest) assert.match(edit.text, /TEST REQUEST/);
+        assert.match(edit.text, /Status : CANCELLED/);
+        if (kind.isTest) assert.match(edit.text, /Amount : TEST — \$0\.00/);
         assert.deepEqual(edit.reply_markup, { inline_keyboard: [] });
         assert.equal((await staff.post(`/api/cashouts/${o.id}/retry-telegram-removal`)).status, 403);
         assert.equal((await admin.post(`/api/cashouts/${o.id}/retry-telegram-removal`)).status, 204);
@@ -242,12 +241,12 @@ describe('Outgoing cash-out workflow', () => {
   it('settlement: completed real requests are included, completed TEST requests never are', async () => {
     // A real accepted Chime payment to settle against.
     const pay = srv.ledger.createIncomingPayment({ method: 'Chime', name: 'Settlement Payer', amountCents: 500000, receivedAt: new Date().toISOString(), chatId: CHIME, messageId: 1, parserVersion: 'chime-v1' });
-    assert.equal((await staff.post(`/api/payments/${pay.id}/accept`)).status, 204);
     const testId = await create(TEST_KIND);
     srv.ledger.completeCashout(testId, { id: 'admin-test', username: 'CharsiNew' });
     const t = srv.ledger.getCashout(testId);
     const r = await delivered(KINDS[0]);
     await press(r);
+    assert.equal((await staff.post(`/api/payments/${pay.id}/accept`)).status, 204);
     const res = await admin.post('/api/settlements', { paymentId: pay.id });
     assert.equal(res.status, 201, JSON.stringify(res.json));
     const ids = res.json.settlement.cashouts.map(c => c.id);

@@ -153,3 +153,74 @@ describe('GitHub readiness', () => {
     }
   });
 });
+
+describe('Production settlement cutoff', () => {
+  for (const method of ['Venmo', 'Chime']) {
+    it(method + ' rechecks eligibility at commit and carries a newly completed cash-out forward', async t => {
+      const srv = await startServer(PROD);
+      t.after(() => srv.close());
+      const admin = srv.client();
+      assert.equal((await admin.login(srv.adminUsername, srv.adminPassword)).status, 200);
+      const db = srv.ledger.db;
+      const actor = { id: 'test-user', username: 'Test user' };
+      const createPayment = async messageId => {
+        const payment = srv.ledger.createIncomingPayment({
+          method, name: 'Payer', amountCents: 10000, receivedAt: '2026-11-29T00:00:00.000Z',
+          chatId: '-100123', messageId, parserVersion: 'test',
+        });
+        assert.equal((await admin.post('/api/payments/' + payment.id + '/accept')).status, 204);
+        return payment.id;
+      };
+
+      const before = srv.ledger.createCashout({ method, name: 'Before', amount: '10' }, actor);
+      const late = srv.ledger.createCashout({ method, name: 'Late', amount: '20' }, actor);
+      const updateCompleted = db.prepare('UPDATE demo_cashouts SET completed_at = ? WHERE id = ?');
+      const updateAccepted = db.prepare('UPDATE demo_payments SET accepted_at = ? WHERE id = ?');
+      const cutoff = '2026-12-01T00:00:00.000Z';
+      srv.ledger.completeCashout(before, actor);
+      db.prepare('UPDATE demo_cashouts SET created_at = ?').run('2026-11-29T00:00:00.000Z');
+      updateCompleted.run('2026-11-30T23:59:59.999Z', before);
+      const selected = await createPayment(1);
+      updateAccepted.run(cutoff, selected);
+
+      const request = { paymentId: selected };
+      const preview = await admin.post('/api/settlements/preview', request);
+      assert.equal(preview.status, 200);
+      assert.equal(preview.json.outgoingCents, 1000);
+
+      srv.ledger.completeCashout(late, actor);
+      updateCompleted.run('2026-12-01T00:00:00.001Z', late);
+      const responses = await Promise.all([
+        admin.post('/api/settlements', request),
+        admin.post('/api/settlements', request),
+      ]);
+      assert.deepEqual(responses.map(r => r.status).sort(), [201, 409]);
+      const { settlement } = responses.find(r => r.status === 201).json;
+      assert.deepEqual(settlement.cashouts.map(o => o.id), [before]);
+      assert.equal(settlement.netCents, preview.json.netCents);
+      assert.equal(srv.ledger.getCashout(late).settlementId, null);
+      const snapshot = db.prepare('SELECT record_json FROM demo_settlements WHERE id = ?');
+      const saved = snapshot.get(settlement.id).record_json;
+
+      const next = await createPayment(2);
+      updateAccepted.run('2026-12-01T00:00:00.001Z', next);
+      updateCompleted.run(null, late);
+      const invalidPreview = await admin.post('/api/settlements/preview', { paymentId: next });
+      const invalidCommit = await admin.post('/api/settlements', { paymentId: next });
+      assert.equal(invalidPreview.status, 409);
+      assert.equal(invalidCommit.status, 409);
+      assert.equal(invalidPreview.json.error, invalidCommit.json.error);
+      assert.ok(invalidCommit.json.error.includes(late));
+      assert.equal(db.prepare('SELECT COUNT(*) n FROM demo_settlements').get().n, 1);
+      assert.equal(srv.ledger.getCashout(late).settlementId, null);
+
+      updateCompleted.run('2026-12-01T00:00:00.001Z', late);
+      const second = await admin.post('/api/settlements', { paymentId: next });
+      assert.equal(second.status, 201);
+      assert.deepEqual(second.json.settlement.cashouts.map(o => o.id), [late]);
+      assert.equal(srv.ledger.getCashout(late).settlementId, second.json.settlement.id);
+      assert.equal(srv.ledger.getCashout(before).settlementId, settlement.id);
+      assert.equal(snapshot.get(settlement.id).record_json, saved);
+    });
+  }
+});

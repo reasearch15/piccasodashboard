@@ -81,7 +81,7 @@ describe('StaffHelp bot: completion, admin cancellation, shared groups', () => {
     assert.equal((await totals('Chime')).completedOut, before + 4000);
     await srv.telegram.processOutbox();
     const edit = tg.callsOf('editMessageText').filter(c => c.params.message_id === o.telegramMessageId).at(-1);
-    assert.match(edit.params.text, /Status: COMPLETED/);
+    assert.match(edit.params.text, /Status : COMPLETED/);
     assert.deepEqual(edit.params.reply_markup, { inline_keyboard: [] });
   });
 
@@ -209,7 +209,7 @@ describe('StaffHelp bot: completion, admin cancellation, shared groups', () => {
     assert.ok(!JSON.stringify(v).includes("can't be deleted"), 'no Telegram error text on the dashboard');
     // The message is neutralised so nobody pays a cancelled request.
     const edit = tg.callsOf('editMessageText').find(c => c.params.message_id === o.telegramMessageId);
-    assert.match(edit.params.text, /Status: CANCELLED/);
+    assert.match(edit.params.text, /Status : CANCELLED/);
     assert.deepEqual(edit.params.reply_markup, { inline_keyboard: [] });
     assert.equal((await staff.post(`/api/cashouts/${o.id}/retry-telegram-removal`)).status, 403);
     delete tg.state.failWith.deleteMessage;

@@ -432,6 +432,8 @@ describe('20. Existing dashboard behaviour is unchanged (via API, seed demo data
   });
 
   it('$800 + $50 − $300 example: settle Maya Chen through the API', async () => {
+    const cutoff = srv.ledger.db.prepare('SELECT accepted_at FROM demo_payments WHERE id = ?').get('p5').accepted_at;
+    srv.ledger.db.prepare('UPDATE demo_cashouts SET created_at = ?, completed_at = ? WHERE id = ?').run(cutoff, cutoff, 'o1');
     const p = (await admin.post('/api/settlements/preview', { paymentId: 'p5' })).json;
     assert.deepEqual([p.ok, p.incomingCents, p.outgoingCents, p.netCents, p.remainingCents], [true, 80000, 30000, 50000, 5000]);
     const chimeBefore = await totals('Chime');
@@ -450,6 +452,7 @@ describe('20. Existing dashboard behaviour is unchanged (via API, seed demo data
   it('negative settlement is blocked; zero allowed by the same core rules', async () => {
     const id = (await staff.post('/api/cashouts', { method: 'Venmo', name: '@big', amount: '100' })).json.id;
     assert.equal((await staff.post(`/api/cashouts/${id}/complete`)).status, 204);
+    srv.ledger.db.prepare('UPDATE demo_payments SET accepted_at = ? WHERE id = ?').run(srv.ledger.getCashout(id).completedAt, 'p6');
     const r = await admin.post('/api/settlements', { paymentId: 'p6' });
     assert.equal(r.status, 409);
     assert.match(r.json.error, /Cannot Settle/);

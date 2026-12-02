@@ -158,15 +158,14 @@ describe('Telegram bridge (mocked Bot API)', () => {
     const sends = tg.callsOf('sendMessage');
     assert.deepEqual(sends.map(s => String(s.params.chat_id)), [CHATS.chimeOut, CHATS.venmoOut]);
     assert.equal(sends[0].params.text, [
-      'PICASSO CASH OUT', 'Method: Chime', 'Recipient: @synthetic-recipient', 'Amount: $150.00',
-      'Requested by: jordan', `Request ID: CO-${String(c.requestNo).padStart(6, '0')}`, 'Status: PENDING'].join('\n'));
+      '!! Cashout Request !!', 'Tag name : @synthetic-recipient', 'Amount : $150.00'].join('\n'));
     assert.equal(sends[0].params.parse_mode, undefined, 'plain text, no formatting injection');
     const button = sends[0].params.reply_markup.inline_keyboard[0][0];
     assert.deepEqual(Object.keys(button).sort(), ['callback_data', 'text']);
     assert.equal(button.text, 'Completed');
     assert.match(button.callback_data, /^c:[0-9a-f]{32}$/);
     assert.ok(!button.callback_data.includes(c.id));
-    assert.match(sends[1].params.text, /Method: Venmo[\s\S]*Requested by: CharsiNew/);
+    assert.match(sends[1].params.text, /Amount : \$75\.25$/);
     const shown = await cashout(c.id);
     assert.deepEqual([shown.status, shown.deliveryStatus, shown.createdById], ['pending', 'sent', staffId]);
     assert.ok(!JSON.stringify(shown).includes(CHATS.chimeOut));
@@ -242,7 +241,7 @@ describe('Telegram bridge (mocked Bot API)', () => {
     assert.deepEqual(await totals('Venmo'), venmoBefore, 'Venmo accounting unaffected');
     await srv.telegram.processOutbox();
     const edit = tg.callsOf('editMessageText').find(c => c.params.message_id === a.telegramMessageId);
-    assert.match(edit.params.text, /Status: COMPLETED\nCompleted by: Alice Ops$/);
+    assert.match(edit.params.text, /Status : COMPLETED$/);
     assert.deepEqual(edit.params.reply_markup, { inline_keyboard: [] }, 'button removed');
     assert.equal(tg.callsOf('answerCallbackQuery')[0].params.text, 'Marked completed.');
   });
@@ -400,11 +399,11 @@ describe('Telegram bridge (mocked Bot API)', () => {
     await srv.ledger.reset();
     await srv.telegram.handleUpdate(msgUpdate(CHATS.venmoIn, 'Grace Hall sent you $50.00'));
     const p = (await a2.get('/api/payments')).json.payments.find(x => x.name === 'Grace Hall');
-    await a2.post(`/api/payments/${p.id}/accept`);
     const o = await newCashout('Venmo', '100.00', a2);
     await srv.telegram.handleUpdate(cbUpdate(o, COMPLETER));
     const c = await newCashout('Chime', '999.00', a2);
     await srv.telegram.handleUpdate(cbUpdate(c, COMPLETER));
+    assert.equal((await a2.post(`/api/payments/${p.id}/accept`)).status, 204);
     // Venmo: p5 800 + p6 50 + Grace 50 incoming; o1 300 + Telegram 100 outgoing.
     const preview = (await a2.post('/api/settlements/preview', { paymentId: p.id })).json;
     assert.deepEqual([preview.incomingCents, preview.outgoingCents, preview.netCents], [90000, 40000, 50000]);
@@ -491,8 +490,8 @@ describe('Telegram polling, webhook and configuration', () => {
 
   it('cash-out message text renders all statuses', () => {
     const o = { method: 'Venmo', name: '@exampleuser', amountCents: 15000, createdBy: 'John', requestNo: 123, status: 'pending' };
-    assert.equal(cashoutText(o), 'PICASSO CASH OUT\nMethod: Venmo\nRecipient: @exampleuser\nAmount: $150.00\nRequested by: John\nRequest ID: CO-000123\nStatus: PENDING');
-    assert.match(cashoutText({ ...o, status: 'done', completedBy: 'Alice Ops' }), /Status: COMPLETED\nCompleted by: Alice Ops$/);
+    assert.equal(cashoutText(o), '!! Cashout Request !!\nTag name : @exampleuser\nAmount : $150.00');
+    assert.match(cashoutText({ ...o, status: 'done', completedBy: 'Alice Ops' }), /Status : COMPLETED$/);
   });
 });
 

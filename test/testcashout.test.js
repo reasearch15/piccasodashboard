@@ -74,8 +74,8 @@ describe('$0.00 TEST cash-outs (dashboard, demo ledger)', () => {
     const after = await totals();
     assert.equal(after.Venmo.completedOut, before.Venmo.completedOut + 300);
     // Settle Venmo: the record lists the real cash-out and never the test one.
-    const p = (await admin.get('/api/payments')).json.payments.find(x => x.method === 'Venmo' && x.status === 'accepted' && !x.settled);
-    const r = await admin.post('/api/settlements', { paymentId: p.id });
+    assert.equal((await admin.post('/api/payments/p1/accept')).status, 204);
+    const r = await admin.post('/api/settlements', { paymentId: 'p1' });
     assert.equal(r.status, 201, JSON.stringify(r.json));
     const ids = r.json.settlement.cashouts.map(c => c.id);
     assert.ok(ids.includes(real));
@@ -137,7 +137,7 @@ describe('$0.00 TEST cash-outs through the Telegram workflow (mocked)', () => {
     await srv.telegram.processOutbox();
     const text = tg.callsOf('sendMessage').at(-1).params.text;
     assert.ok(!/TEST/.test(text));
-    assert.match(text, /^PICASSO CASH OUT\nMethod: Venmo\nRecipient: @real-tg\nAmount: \$7\.25\n/);
+    assert.match(text, /^!! Cashout Request !!\nTag name : @real-tg\nAmount : \$7\.25$/);
   });
 });
 
