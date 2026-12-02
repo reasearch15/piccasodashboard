@@ -21,6 +21,15 @@ const venmo = ({ greet = 'Hi @Test-Handle,', amount = '20.0', sender = 'Test Pay
 const chime = (o = {}) => venmo({ greet: 'Hi $Test-Tag-1,', ...o });
 
 describe('venmo-v1 parser', () => {
+  it('accepts business names with ampersands without changing Chime', () => {
+    const msg = venmo({ greet: 'Hi puaoi1961,', amount: '32.0', sender: 'Hawkins Floral, Decor & More' });
+    assert.deepEqual(parseVenmoMessage(msg), {
+      ok: true, name: 'Hawkins Floral, Decor & More',
+      amountCents: 3200, recipient: 'puaoi1961', parserVersion: 'venmo-v1',
+    });
+    assert.equal(parseChimeMessage(msg).ok, false);
+  });
+
   it('parses bare, @ and $ recipient greetings; amount only from the "You received" line', () => {
     assert.deepEqual(parseVenmoMessage(venmo({ greet: 'Hi puaoi1961,' })), { ok: true, name: 'Test Payer', amountCents: 2000, recipient: 'puaoi1961', parserVersion: 'venmo-v1' });
     assert.deepEqual(parseVenmoMessage(venmo()), { ok: true, name: 'Test Payer', amountCents: 2000, recipient: '@Test-Handle', parserVersion: 'venmo-v1' });

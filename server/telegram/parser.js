@@ -35,7 +35,7 @@ const cleanName = raw => {
 // differs per method. The payment is the single "You received $X from NAME"
 // line; time and Total In / Total Out lines are recognised and skipped (they
 // are running totals, never payments); any other line rejects the message.
-function parseLarryMessage(text, { greeting, version, recipient }) {
+function parseLarryMessage(text, { greeting, receivedPattern = CHIME_RECEIVED, version, recipient }) {
   if (typeof text !== 'string' || !text.trim()) return { ok: false, reason: 'no_text' };
   if (text.length > 1000) return { ok: false, reason: 'too_long' };
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -45,7 +45,7 @@ function parseLarryMessage(text, { greeting, version, recipient }) {
     if ((m = greeting.exec(line))) {
       if (greet !== null) return { ok: false, reason: 'ambiguous_recipient' };
       greet = m.groups;
-    } else if ((m = CHIME_RECEIVED.exec(line))) {
+    } else if ((m = receivedPattern.exec(line))) {
       if (received) return { ok: false, reason: 'ambiguous_amount' };
       received = m.groups;
     } else if (CHIME_TIME.test(line) || CHIME_TOTAL.test(line)) {
@@ -81,7 +81,8 @@ function parseChimeMessage(text) {
 const VENMO_PARSER_VERSION = 'venmo-v1';
 const VENMO_GREETING = /^(?:\p{Extended_Pictographic}\uFE0F?\s*)?Hi (?<sigil>[$@]?)(?<tag>[A-Za-z0-9][A-Za-z0-9_-]{0,63}),?$/u;
 function parseVenmoMessage(text) {
-  return parseLarryMessage(text, { greeting: VENMO_GREETING, version: VENMO_PARSER_VERSION, recipient: g => `${g.sigil || ''}${g.tag}` });
+  const venmoReceived = /^You received \$(?<dollars>\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.(?<cents>\d{1,2}))? from (?<name>\p{L}[\p{L} ,.&'-]{0,78})$/u;
+  return parseLarryMessage(text, { greeting: VENMO_GREETING, receivedPattern: venmoReceived, version: VENMO_PARSER_VERSION, recipient: g => `${g.sigil || ''}${g.tag}` });
 }
 
 // ---- Venmo (provisional) ---------------------------------------------------
