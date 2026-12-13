@@ -228,6 +228,21 @@ const LEDGER_MIGRATIONS = [
      reason TEXT
    );
    CREATE INDEX payment_decisions_payment ON payment_decisions(payment_id, action, decided_at);`,
+  `ALTER TABLE demo_cashouts ADD COLUMN game_id TEXT;
+   ALTER TABLE demo_cashouts ADD COLUMN game_name TEXT;`,
+  `CREATE TABLE cashout_announcement_events (
+    event_id TEXT PRIMARY KEY,
+    cashout_id TEXT NOT NULL UNIQUE,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','accepted','failed')),
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    accepted_at TEXT,
+    last_error TEXT
+  );
+  CREATE INDEX cashout_announcement_events_due ON cashout_announcement_events(state, next_attempt_at);`,
+
 ];
 
 function migrate(db, migrations) {

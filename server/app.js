@@ -1,9 +1,11 @@
 'use strict';
+const { createRelay, requestAtlas } = require('./cashout-announcement-relay');
+const gameCatalog = require('./game-catalog');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { openAuthDb, openLedgerDb } = require('./db');
 const { Accounts, publicUser } = require('./accounts');
-const { DemoLedger } = require('./demo-ledger');
+const { DemoLedger, parseCents } = require('./demo-ledger');
 const { LoginLimiter } = require('./rate-limit');
 const { EventHub } = require('./events');
 const { TelegramApi } = require('./telegram/api');
@@ -30,10 +32,18 @@ class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
+function announcementFields(body) {
+  const game = gameCatalog.activeGame(body?.gameId);
+  const amountCents = parseCents(body?.amount);
+  if (!game || !amountCents || amountCents > 2147483647) throw new HttpError(400, 'Select a game and enter a valid USD amount.');
+  return { gameId: game.id, gameName: game.name, amountCents };
+}
+
 function createApp(config) {
   const frontend = loadFrontend(config.publicDir);
   const accounts = new Accounts(openAuthDb(config.dataDir), config);
   const ledger = new DemoLedger(openLedgerDb(config.dataDir, config.ledgerMode), { mode: config.ledgerMode, paymentStartMs: config.paymentStartMs, paymentStartRaw: config.paymentStartRaw });
+  const relay = createRelay(config.atlasAnnouncements, ledger.db);
   const limiter = new LoginLimiter(config.loginLimits);
   const events = new EventHub(accounts);
   const tg = config.telegram;
@@ -128,6 +138,36 @@ function createApp(config) {
     { method: 'POST', path: '/api/payments/:id/restore', roles: ADMIN_ONLY, publish: ['payments'], handler: ({ params, user }) => { ledger.restorePayment(params.id, user); return { status: 204 }; } },
     { method: 'GET', path: '/api/trash', roles: ADMIN_ONLY, handler: () => ({ body: { payments: ledger.listTrash() } }) },
 
+    { method: 'GET', path: '/api/cashout-games', roles: ANY_USER, handler: () => ({ body: { version: gameCatalog.version, games: gameCatalog.games.filter(game => game.active) } }) },
+    { method: 'GET', path: '/api/cashout-announcements', roles: ADMIN_ONLY, handler: async ({ req }) => {
+      const cursor = new URL(req.url, 'http://localhost').searchParams.get('cursor');
+      const path = cursor ? '/?cursor=' + encodeURIComponent(cursor) : '/';
+      return { body: config.atlasAnnouncements ? await requestAtlas(config.atlasAnnouncements, path) : { unavailable: true, announcements: [] } };
+    } },
+    { method: 'GET', path: '/api/cashout-announcements/permissions', roles: ADMIN_ONLY, handler: async () => ({
+      body: await requestAtlas(config.atlasAnnouncements, '/permissions')
+    }) },
+    { method: 'POST', path: '/api/cashout-announcements/preview', roles: ADMIN_ONLY, handler: async ({ body }) => ({
+      body: await requestAtlas(config.atlasAnnouncements, '/preview', announcementFields(body))
+    }) },
+    { method: 'POST', path: '/api/cashout-announcements', roles: ADMIN_ONLY, handler: async ({ body, user }) => {
+      if (body.completed !== true) throw new HttpError(400, 'Confirm that the payment was completed.');
+      return { body: await requestAtlas(config.atlasAnnouncements, '/events', {
+        ...announcementFields(body), eventId: body.eventId, reference: body.reference,
+        source: 'manual', actor: 'picasso:' + user.id, completed: true
+      }) };
+    } },
+    { method: 'POST', path: '/api/cashout-announcements/settings', roles: ADMIN_ONLY, handler: async ({ body, user }) => ({
+      body: await requestAtlas(config.atlasAnnouncements, '/settings', {
+        automatic: body.automatic, manual: body.manual, actor: 'picasso:' + user.id
+      })
+    }) },
+    { method: 'POST', path: '/api/cashout-announcements/:id/actions', roles: ADMIN_ONLY, handler: async ({ body, user, params }) => ({
+      body: await requestAtlas(config.atlasAnnouncements, '/' + encodeURIComponent(params.id) + '/actions', {
+        command: body.command, reason: body.reason, payoutKey: body.payoutKey, verificationReference: body.verificationReference,
+        messageId: body.messageId, correction: body.correction && announcementFields(body.correction), actor: 'picasso:' + user.id
+      })
+    }) },
     // Cash-outs
     { method: 'GET', path: '/api/cashouts', roles: ANY_USER, handler: () => ({ body: { cashouts: ledger.listCashouts() } }) },
     { method: 'POST', path: '/api/cashouts', roles: ANY_USER, publish: ['cashouts'], handler: ({ body, user }) => {
@@ -135,7 +175,7 @@ function createApp(config) {
       // failure can never lose or duplicate the financial request.
       // TEST requests are admin-only and are never queued for real Telegram.
       if (body.test === true && user.role !== ADMIN) throw new HttpError(403, 'Only admins can create test cash-outs.');
-      const id = ledger.createCashout(body, user, { deliver: tg.enabled && body.test !== true });
+      const id = ledger.createCashout(body, user, { deliver: tg.enabled && body.test !== true, requireGame: config.requireCashoutGame });
       telegram?.kick();
       return { status: 201, body: { id } };
     } },
@@ -432,7 +472,7 @@ function createApp(config) {
 
   const purge = setInterval(() => accounts.purgeExpiredSessions(), 15 * 60_000);
   purge.unref();
-  server.on('close', () => clearInterval(purge));
+  server.on('close', () => { clearInterval(purge); relay.stop(); });
 
   const close = () => new Promise(resolve => {
     telegram?.stop();

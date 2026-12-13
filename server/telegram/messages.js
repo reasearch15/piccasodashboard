@@ -12,6 +12,7 @@ function cashoutText(o) {
     `Tag name : ${o.name}`,
     `Amount : ${o.isTest ? 'TEST — $0.00' : money(o.amountCents)}`,
   ];
+  if (o.gameName) lines.push(`Game : ${o.gameName}`);
   if (o.status === 'done') lines.push('Status : COMPLETED');
   if (o.status === 'cancelled') lines.push('Status : CANCELLED');
   return lines.join('\n');

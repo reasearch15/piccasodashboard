@@ -92,14 +92,13 @@ function makeInstall({ v2Change = 'touch' } = {}) {
   if (v2Change === 'touch') fs.appendFileSync(path.join(work, 'server', 'index.js'), '\n// v2\n');
   else {
     const dbjs = path.join(work, 'server', 'db.js');
-    // End of LEDGER_MIGRATIONS (its last statement).
-    const anchor = "ON payment_decisions(payment_id, action, decided_at);`,\n];";
+    const anchor = "\n];\n\nfunction migrate(";
     const src = fs.readFileSync(dbjs, 'utf8');
-    assert.ok(src.split(anchor).length === 2, 'migration anchor present exactly once');
-    const extra = v2Change === 'additive-migration'
-      ? "ON payment_decisions(payment_id, action, decided_at);`,\n  `ALTER TABLE demo_payments ADD COLUMN test_note TEXT;`,\n];"
-      : "ON payment_decisions(payment_id, action, decided_at);`,\n  `UPDATE demo_cashouts SET name = name;`,\n];";
-    fs.writeFileSync(dbjs, src.replace(anchor, extra));
+    assert.equal(src.split(anchor).length, 2, 'ledger migration list anchor is unique');
+    const statement = v2Change === 'additive-migration'
+      ? "ALTER TABLE demo_payments ADD COLUMN test_note TEXT;"
+      : "UPDATE demo_cashouts SET name = name;";
+    fs.writeFileSync(dbjs, src.replace(anchor, "\n  " + JSON.stringify(statement) + "," + anchor));
   }
   sh(work, `${git} commit -qam v2 && git push -q origin main`);
   const v2 = sh(work, 'git rev-parse HEAD');

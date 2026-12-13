@@ -1,4 +1,6 @@
 'use strict';
+const { saveCompletionEvent } = require('./cashout-announcement-relay');
+const { activeGame } = require('./game-catalog');
 // DEMO LEDGER: data lives in demo-ledger.db, separate from real accounts. It
 // never talks to Venmo, Chime or any cash-out service itself; the Telegram
 // bridge (server/telegram/) feeds it and reads its outbox. A production ledger
@@ -53,6 +55,7 @@ function historyKey(p) {
 }
 
 const cashoutFromRow = r => ({
+  gameId: r.game_id, gameName: r.game_name,
   id: r.id, method: r.method, name: r.name, amountCents: r.amount_cents, status: r.status,
   createdAt: r.created_at, createdById: r.created_by_id, createdBy: r.created_by,
   completedAt: r.completed_at, completedById: r.completed_by_id, completedBy: r.completed_by,
@@ -177,7 +180,7 @@ class DemoLedger {
       cancelledAt: o.cancelledAt, cancelledBy: o.cancelledBy,
       telegramRemoval: PUBLIC_REMOVAL[o.telegramDeleteStatus] ?? null,
       completedBy: o.completedBy, requestId: o.requestNo ? requestId(o.requestNo) : null, deliveryStatus: PUBLIC_DELIVERY[o.deliveryStatus] ?? null,
-      isTest: o.isTest,
+      isTest: o.isTest, gameId: o.gameId, gameName: o.gameName,
       settled: !o.isTest && o.status === 'done' && s.settlements.some(x => x.method === o.method && x.cashouts.some(t => t.id === o.id)),
     }));
   }
@@ -218,7 +221,9 @@ class DemoLedger {
   // Telegram outbox; delivery is tracked separately from financial status.
   // `test: true` creates an explicitly marked $0.00 TEST request (amount must
   // be exactly zero); every other request needs a strictly positive amount.
-  createCashout({ method, name, amount, test = false }, user, { deliver = false } = {}) {
+  createCashout({ method, name, amount, test = false, gameId }, user, { deliver = false, requireGame = false } = {}) {
+    const game = activeGame(gameId);
+    if ((requireGame || gameId !== undefined) && !game) throw err(400, 'Select an active game.');
     const trimmed = typeof name === 'string' ? name.trim() : '';
     if (test !== true && test !== false) throw err(400, 'Invalid test flag.');
     const amountCents = test ? (isZeroAmount(amount) ? 0 : null) : parseCents(amount);
@@ -231,10 +236,10 @@ class DemoLedger {
       const requestNo = Number(this.meta('cashout_no') || 0) + 1;
       this.setMeta('cashout_no', requestNo);
       this.db.prepare(`INSERT INTO demo_cashouts (id, method, name, amount_cents, status, created_at, created_by_id, created_by,
-                         request_no, delivery_status, delivery_next_at, callback_token, is_test)
-                       VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`)
+                         request_no, delivery_status, delivery_next_at, callback_token, is_test, game_id, game_name)
+                       VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, method, trimmed, amountCents, new Date().toISOString(), user.id, user.username, requestNo,
-          queueDelivery ? 'queued' : 'not_required', queueDelivery ? Date.now() : null, queueDelivery ? crypto.randomBytes(16).toString('hex') : null, test ? 1 : 0);
+          queueDelivery ? 'queued' : 'not_required', queueDelivery ? Date.now() : null, queueDelivery ? crypto.randomBytes(16).toString('hex') : null, test ? 1 : 0, game?.id ?? null, game?.name ?? null);
       return id;
     });
   }
@@ -358,11 +363,16 @@ class DemoLedger {
   // pending -> done, attributed to the Telegram user. Returns false if the
   // cash-out was no longer pending (already completed or cancelled).
   completeCashoutFromTelegram(id, { telegramUserId, displayName }) {
-    const r = this.db.prepare(`UPDATE demo_cashouts SET status = 'done', completed_at = ?, completed_by_id = NULL, completed_by = ?,
-                                 completed_via = 'telegram', completed_by_telegram_id = ?,
-                                 message_sync_needed = 1, message_sync_attempts = 0, message_sync_next_at = ?
-                               WHERE id = ? AND status = 'pending'`).run(new Date().toISOString(), displayName, String(telegramUserId), Date.now(), id);
-    return r.changes === 1;
+    return transaction(this.db, () => {
+      const r = this.db.prepare(`UPDATE demo_cashouts SET status = 'done', completed_at = ?, completed_by_id = NULL, completed_by = ?,
+                                   completed_via = 'telegram', completed_by_telegram_id = ?,
+                                   message_sync_needed = 1, message_sync_attempts = 0, message_sync_next_at = ?
+                                 WHERE id = ? AND status = 'pending'`).run(new Date().toISOString(), displayName, String(telegramUserId), Date.now(), id);
+      if (r.changes === 1 && this.mode === 'production') {
+        saveCompletionEvent(this.db, this.db.prepare('SELECT * FROM demo_cashouts WHERE id = ?').get(id));
+      }
+      return r.changes === 1;
+    });
   }
 
   // Outbox: rows due for (re)delivery.

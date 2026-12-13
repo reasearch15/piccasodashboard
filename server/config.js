@@ -1,4 +1,5 @@
 'use strict';
+const { atlasConfiguration } = require('./cashout-announcement-relay');
 const path = require('node:path');
 const { loadTelegramConfig, loadListenerConfig } = require('./telegram/config');
 
@@ -84,6 +85,8 @@ function loadConfig(env = process.env) {
     },
     logRequests: env.PICASSO_LOG_REQUESTS !== 'false',
     paymentStartMs,
+    atlasAnnouncements: atlasConfiguration(env),
+    requireCashoutGame: bool(env.PICASSO_REQUIRE_CASHOUT_GAME, false, 'PICASSO_REQUIRE_CASHOUT_GAME'),
     paymentStartRaw: startRaw || null,
     telegram,
     listener,

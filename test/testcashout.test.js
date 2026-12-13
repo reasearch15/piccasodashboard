@@ -166,7 +166,7 @@ describe('Ledger migration v6 (table rebuild for TEST cash-outs)', () => {
       const db = openLedgerDb(dir, 'production');
       assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, LEDGER_MIGRATIONS.length);
       const after = db.prepare('SELECT * FROM demo_cashouts ORDER BY rowid').all();
-      assert.deepEqual(after.map(({ is_test, ...r }) => r), before.map(r => ({ ...r })), 'every column of every row unchanged');
+      assert.deepEqual(after.map(({ is_test, ...r }) => r), before.map(r => ({ ...r, game_id: null, game_name: null })), 'historical columns remain unchanged and game attribution stays empty');
       assert.ok(after.every(r => r.is_test === 0));
       const idx = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'demo_cashouts' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(r => r.name);
       assert.deepEqual(idx, ['demo_cashouts_callback', 'demo_cashouts_request_no']);
