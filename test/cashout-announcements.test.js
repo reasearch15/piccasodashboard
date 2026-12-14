@@ -15,15 +15,23 @@ test('requires a catalog game when enforced and completion records a private dur
     const admin = srv.client();
     assert.equal((await admin.login(srv.adminUsername, srv.adminPassword)).status, 200);
     const { version, games } = (await admin.get('/api/cashout-games')).json;
-    assert.equal(version, 2);
+    assert.equal(version, 3);
     assert.equal(games.length, 12);
     assert.deepEqual(games.find(game => game.id === 'yolo'), { id: 'yolo', name: 'YOLO', active: true });
+    assert.deepEqual(games.find(game => game.id === 'vb_link'), { id: 'vb_link', name: 'Dragon Fury', active: true });
+    assert.deepEqual(games.find(game => game.id === 'ultra_panda'), { id: 'ultra_panda', name: 'Ultra Thunder', active: true });
     const request = { method: 'Chime', name: 'private fixture name', amount: '31.42' };
     assert.equal((await admin.post('/api/cashouts', request)).status, 400);
     assert.equal((await admin.post('/api/cashouts', { ...request, gameId: 'invalid' })).status, 400);
     const actor = { id: 'fixture', username: 'fixture' };
     const legacyId = srv.ledger.createCashout(request, actor);
     const existingId = srv.ledger.createCashout({ ...request, gameId: 'vb_link' }, actor);
+    assert.equal(srv.ledger.getCashout(existingId).gameName, 'Dragon Fury');
+    assert.match(cashoutText(srv.ledger.getCashout(existingId)), /^Game : Dragon Fury$/m);
+    const thunderId = srv.ledger.createCashout({ ...request, gameId: 'ultra_panda' }, actor);
+    assert.equal(srv.ledger.getCashout(thunderId).gameName, 'Ultra Thunder');
+    assert.match(cashoutText(srv.ledger.getCashout(thunderId)), /^Game : Ultra Thunder$/m);
+    srv.ledger.db.prepare('UPDATE demo_cashouts SET game_name = ? WHERE id = ?').run('VB Link', existingId);
     assert.equal((await admin.post('/api/cashouts', { ...request, gameId: 'YOLO' })).status, 400);
     const response = await admin.post('/api/cashouts', { ...request, gameId: 'yolo', gameName: 'Override' });
     assert.equal(response.status, 201);
@@ -92,6 +100,12 @@ test('admin previews and sends YOLO directly with confirmed completion and a ser
   assert.equal(calls[1].payload.eventId, submission.eventId);
   assert.equal(calls[1].payload.completed, true);
   assert.match(calls[1].payload.actor, /^picasso:/);
+  const dragon = await admin.post(previewPath, { gameId: 'vb_link', gameName: 'VB Link', amount: '10.00' });
+  assert.deepEqual(dragon.json, { templateVersion: 1, html: '<b>Game:</b> Dragon Fury' });
+  const thunder = await admin.post(previewPath, { gameId: 'ultra_panda', gameName: 'Ultra Panda', amount: '10.00' });
+  assert.deepEqual(thunder.json, { templateVersion: 1, html: '<b>Game:</b> Ultra Thunder' });
+  assert.equal(calls.at(-1).payload.gameId, 'ultra_panda');
+  assert.equal(calls.at(-1).payload.gameName, 'Ultra Thunder');
 });
 
 test('publication settings survive refresh and a fresh administrator session', async t => {
