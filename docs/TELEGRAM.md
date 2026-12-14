@@ -34,6 +34,19 @@ Key safety properties:
 * While Telegram is on, the dashboard's "Demo: Mark Done" button is removed and its API returns 409.
 * No Telegram chat IDs, message IDs, group names or error text are sent to the dashboard.
 
+## Cash-out game catalog
+
+[Picasso's game catalog](../server/game-catalog.js) is at version 2 and includes
+12 active games, including YOLO (`yolo`). Both the cash-out creation and manual
+announcement dropdowns read the active games from `GET /api/cashout-games`.
+Picasso resolves the display name from the game ID before saving a cash-out
+or requesting an announcement preview from Atlas.
+
+New operational cash-out messages include the saved game name, for example
+`Game : YOLO`. Existing records retain their original game name snapshots.
+Rows without a game remain completable and display **Game not recorded** in
+the dashboard.
+
 ## Environment variables
 
 See `.env.example`. Required when `PICASSO_TELEGRAM_MODE` is `polling` or `webhook`:

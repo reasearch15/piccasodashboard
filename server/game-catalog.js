@@ -1,6 +1,6 @@
 'use strict';
 
-const version = 1;
+const version = 2;
 const games = Object.freeze([
   Object.freeze({"id": "orion_stars", "name": "Orion Stars", "active": true}),
   Object.freeze({"id": "fire_kirin", "name": "Fire Kirin", "active": true}),
@@ -13,6 +13,7 @@ const games = Object.freeze([
   Object.freeze({"id": "vegas_sweeps", "name": "Vegas Sweeps", "active": true}),
   Object.freeze({"id": "milky_way", "name": "Milky Way", "active": true}),
   Object.freeze({"id": "game_vault", "name": "Game Vault", "active": true}),
+  Object.freeze({"id": "yolo", "name": "YOLO", "active": true}),
 ]);
 
 function activeGame(id) {
