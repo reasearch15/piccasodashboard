@@ -33,9 +33,20 @@ async function requestAtlas(config, path, body, signal) {
   if (path === '/settings' && response.status === 409 && result?.code === 'PUBLICATION_NOT_APPROVED') {
     throw checkedError(409, 'Public publishing has not been approved. No settings were saved.');
   }
+  if (path === '/events' && body?.source === 'manual' && !response.ok) {
+    const messages = {
+      PUBLICATION_NOT_APPROVED: 'Public publishing has not been approved in Atlas.',
+      MANUAL_DISABLED: 'Enable manual announcements in Publication Settings, then retry.',
+      CHANNEL_POSTING_DISABLED: 'Posting is disabled for the configured Telegram channel. Check Channel Permissions.',
+      SUBMISSION_CONFLICT: 'This submission ID already has different details. Check Announcement History before starting a new submission.',
+    };
+    if (Object.hasOwn(messages, result?.code)) throw checkedError(response.status, messages[result.code]);
+    if (response.status === 400) throw checkedError(400, 'Check the game, amount and completion confirmation.');
+    if (response.status === 409) throw checkedError(409, 'This submission conflicts with an existing announcement. Check Announcement History before retrying.');
+  }
   if (!response.ok || !result) {
     throw checkedError(response.status === 400 || response.status === 409 ? response.status : 503,
-      response.status === 409 ? 'Announcement conflicts with an existing record, is disabled, or needs verification.' :
+      response.status === 409 ? 'The announcement action could not be completed. Refresh Announcement History and check the current status.' :
         response.status === 400 ? 'Check the announcement fields.' : 'Announcement service unavailable.');
   }
   return result;

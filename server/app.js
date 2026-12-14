@@ -152,8 +152,11 @@ function createApp(config) {
     }) },
     { method: 'POST', path: '/api/cashout-announcements', roles: ADMIN_ONLY, handler: async ({ body, user }) => {
       if (body.completed !== true) throw new HttpError(400, 'Confirm that the payment was completed.');
+      if (typeof body.eventId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(body.eventId)) {
+        throw new HttpError(400, 'Reload the announcement page to start a new submission.');
+      }
       return { body: await requestAtlas(config.atlasAnnouncements, '/events', {
-        ...announcementFields(body), eventId: body.eventId, reference: body.reference,
+        ...announcementFields(body), eventId: body.eventId.toLowerCase(),
         source: 'manual', actor: 'picasso:' + user.id, completed: true
       }) };
     } },

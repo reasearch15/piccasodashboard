@@ -82,13 +82,14 @@ test('admin previews and sends YOLO directly with confirmed completion and a ser
     payload: { gameId: 'yolo', gameName: 'YOLO', amountCents: 4250 },
   }]);
   const submitPath = '/api/cashout-announcements';
-  const submission = { gameId: 'yolo', amount: '42.50', reference: 'external:fixture', eventId: crypto.randomUUID() };
+  const submission = { gameId: 'yolo', amount: '42.50', eventId: crypto.randomUUID() };
   assert.equal((await admin.post(submitPath, submission)).status, 400);
   assert.equal((await admin.post(submitPath, { ...submission, completed: true }, { csrf: false })).status, 403);
   const submitted = await admin.post(submitPath, { ...submission, completed: true, actor: 'spoofed' });
   assert.equal(submitted.json.status, 'pending');
   assert.equal(calls[1].path, '/internal/v1/picasso-announcements/events');
-  assert.equal(calls[1].payload.reference, submission.reference);
+  assert.equal(Object.hasOwn(calls[1].payload, 'reference'), false);
+  assert.equal(calls[1].payload.eventId, submission.eventId);
   assert.equal(calls[1].payload.completed, true);
   assert.match(calls[1].payload.actor, /^picasso:/);
 });
@@ -205,6 +206,48 @@ test('publication controls use the saved response instead of stale renders or ch
   assert.equal(box('automatic').checked, false, 'a render must use current server settings');
   assert.equal(box('manual').checked, true);
 });
+test('manual form sends no reference, reuses the retry ID and starts a new ID after acceptance', async () => {
+  const { readFileSync } = require('node:fs');
+  const { runInNewContext } = require('node:vm');
+  const elements = Object.fromEntries(['content', 'confirm-settlement', 'confirm-reset-password',
+    'password-dialog', 'reset', 'logout', 'notice', 'send-announcement', 'announcement-confirmed',
+    'announcement-game', 'announcement-amount'].map(id => [id, { classList: { remove() {} }, addEventListener() {} }]));
+  elements['announcement-game'].value = 'game_vault';
+  elements['announcement-amount'].value = '50.00';
+  elements['announcement-confirmed'].checked = true;
+  const requests = [];
+  let failFirst;
+  const context = {
+    URL, Intl, crypto, clearTimeout, setTimeout: () => 0,
+    document: {
+      currentScript: { src: 'http://fixture/assets/mock/app.js' },
+      getElementById: id => elements[id], querySelectorAll: () => []
+    },
+    fetch: async (_path, options) => {
+      requests.push(JSON.parse(options.body));
+      if (requests.length === 1) {
+        return new Promise((_resolve, reject) => { failFirst = reject; });
+      }
+      return { ok: true, status: 200, json: async () => ({ status: 'pending' }) };
+    }
+  };
+  const src = readFileSync(require.resolve('../public/app.js'), 'utf8');
+  runInNewContext(src.slice(0, src.indexOf('(async()=>{try{session=')) +
+    '\nglobalThis.send = actions.sendannouncement;', context);
+  const first = context.send();
+  await context.send();
+  assert.equal(requests.length, 1);
+  failFirst(new Error('Connection lost'));
+  await assert.rejects(first, /Connection lost/);
+  await context.send();
+  assert.deepEqual(requests[0], requests[1]);
+  assert.deepEqual(Object.keys(requests[1]).sort(), ['amount', 'completed', 'eventId', 'gameId']);
+  assert.equal(elements['announcement-confirmed'].checked, false);
+  elements['announcement-confirmed'].checked = true;
+  await context.send();
+  assert.notEqual(requests[2].eventId, requests[1].eventId);
+});
+
 test('relay reports an outage and resumes the same durable event after a restart', async () => {
   const requests = [];
   let available = false;

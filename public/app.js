@@ -80,7 +80,7 @@ function setAttentionCount(n){const b=$('attention-count');if(b){b.textContent=n
 function attention(){setAttentionCount(view.pendingCount);return `<div class="panel"><div class="row"><div><h2>Admin Attention</h2><div class="muted">Notifications that need review · Ignoring only acknowledges; totals are never changed</div></div><span class="pill">${view.pendingCount} pending</span></div>${view.events.map(e=>{const pending=e.status==='pending';return `<div class="item report ${pending?'red':'settled'}"><div class="details"><div class="name">${safe(e.method)} · ${ATTENTION_TYPES[e.eventType]||'Notification'}</div><div class="small">Received ${stamp(e.messageAt)}${pending?' · Pending review':e.resolution==='reconciled_to_payment'?` · Reconciled to pending payment by ${safe(e.ignoredBy)} at ${stamp(e.ignoredAt)}`:` · Ignored by ${safe(e.ignoredBy)} at ${stamp(e.ignoredAt)}`}</div><details><summary>Original message</summary><div class="breakdown attention-text">${safe(e.originalText)}</div></details></div><b class="amount">${signed(e.amountCents)}</b>${pending?`<button class="btn light" data-do="ignoreattention" data-id="${safe(e.id)}">Ignore</button>`:'<span class="pill">Ignored</span>'}</div>`}).join('')||'<div class="empty">Nothing needs attention</div>'}</div>`}
 
 const announcementPath = '/api/cashout-announcements';
-let previewTimer, manualSubmission, announcementCursor;
+let previewTimer, manualSubmission, announcementCursor, sendingManualAnnouncement;
 let publicationDraft, savingPublicationSettings = false, renderGeneration = 0;
 
 function readPublicationControls() {
@@ -141,10 +141,9 @@ function announcements() {
   return `<div class="announcements-layout"><div class="panel form"><h2>Send Cash-Out Announcement</h2>
     <div class="field"><label for="announcement-game">Game Name</label><select id="announcement-game"><option value="">Select Game</option>${options}</select></div>
     <div class="field"><label for="announcement-amount">Cash-out amount in USD</label><input id="announcement-amount" inputmode="decimal"></div>
-    <div class="field"><label for="announcement-reference">Internal payment reference</label><input id="announcement-reference" maxlength="120"></div>
     <pre id="announcement-preview" class="announcement-preview" aria-live="polite">Select a game and enter an amount to preview.</pre>
     <label class="announcement-check"><input type="checkbox" id="announcement-confirmed"> I confirm that the payment was completed.</label>
-    <div class="field"></div><button class="btn" id="send-announcement" data-do="sendannouncement">Send to Channel</button>
+    <div class="field"></div><button class="btn" id="send-announcement" data-do="sendannouncement" ${sendingManualAnnouncement ? 'disabled' : ''}>Send to Channel</button>
     <p class="small">Confirm only completed payments. When manual publishing is enabled, Send to Channel queues the announcement for delivery.</p></div>
     <div class="panel form"><h2>Publication Settings</h2>${view.publicationApproved === false ? '<p class="small">Public publishing has not been approved. Automatic and manual publishing cannot be enabled yet.</p>' : ''}<div class="small" id="announcement-permissions">Destination ${safe(view.destination)} · ${safe(view.permissionStatus)}</div>
     <div class="field"><label class="announcement-check"><input id="announcement-automatic" type="checkbox" ${settings.automatic ? 'checked' : ''}> Enable automatic announcements</label></div>
@@ -169,21 +168,25 @@ const post=(path,body)=>api(path,{method:'POST',body});
 const actions={
   async sendannouncement() {
     const button = $('send-announcement');
-    if (button.disabled) return;
-    const reference = $('announcement-reference').value.trim();
-    if (!reference || !$('announcement-confirmed').checked) throw new Error('Enter the payment reference and confirm completion.');
-    const body = { ...announcementFields(), completed: true, reference };
+    if (sendingManualAnnouncement) return;
+    if (!$('announcement-confirmed').checked) throw new Error('Confirm that the payment was completed.');
+    const body = { ...announcementFields(), completed: true };
     const signature = JSON.stringify(body);
     if (!manualSubmission || manualSubmission.signature !== signature) manualSubmission = { signature, eventId: crypto.randomUUID() };
-    button.disabled = true;
+    sendingManualAnnouncement = button.disabled = true;
     try {
       const result = await post(announcementPath, { ...body, eventId: manualSubmission.eventId });
+      manualSubmission = undefined;
       const confirmed = $('announcement-confirmed');
       if (confirmed) confirmed.checked = false;
       note(result.status === 'held' ? 'Payment confirmed. Announcement held because publishing is disabled.' :
         result.status === 'pending' || result.status === 'dispatching' ? 'Announcement queued for Telegram.' :
           'Announcement already recorded. Check Announcement History for delivery status.');
-    } finally { button.disabled = false; }
+    } finally {
+      sendingManualAnnouncement = false;
+      const currentButton = $('send-announcement');
+      if (currentButton) currentButton.disabled = false;
+    }
   },
   announcementnewest() { announcementCursor = undefined; },
   announcementolder() { announcementCursor = view.nextCursor; },

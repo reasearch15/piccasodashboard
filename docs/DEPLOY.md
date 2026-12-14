@@ -149,3 +149,12 @@ The script always works on `/opt/picasso-dashboard/app`, wherever it is run from
 Venmo stays review-only. Historical import happens only through `server/backfill.js` (preview first, then apply with owner approval), as described in docs/GO-LIVE.md.
 
 While Telegram is off, cash-outs can be created but stay pending: production has no manual "Mark Done".
+
+### Manual cash-out announcements
+
+Deploy the Atlas intake update before Picasso. The administrator selects a game,
+enters the completed amount, confirms payment, and clicks **Send to Channel**.
+Atlas generates the internal announcement reference from the submission ID.
+A retry of the same submission returns the existing announcement. After
+acceptance, a new submission can announce a separate completed payment for the
+same game and amount. The administrator attestation is audited in Atlas.
