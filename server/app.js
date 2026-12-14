@@ -157,11 +157,14 @@ function createApp(config) {
         source: 'manual', actor: 'picasso:' + user.id, completed: true
       }) };
     } },
-    { method: 'POST', path: '/api/cashout-announcements/settings', roles: ADMIN_ONLY, handler: async ({ body, user }) => ({
-      body: await requestAtlas(config.atlasAnnouncements, '/settings', {
+    { method: 'POST', path: '/api/cashout-announcements/settings', roles: ADMIN_ONLY, handler: async ({ body, user }) => {
+      if (typeof body?.automatic !== 'boolean' || typeof body?.manual !== 'boolean') {
+        throw new HttpError(400, 'Choose both automatic and manual publication settings.');
+      }
+      return { body: await requestAtlas(config.atlasAnnouncements, '/settings', {
         automatic: body.automatic, manual: body.manual, actor: 'picasso:' + user.id
-      })
-    }) },
+      }) };
+    } },
     { method: 'POST', path: '/api/cashout-announcements/:id/actions', roles: ADMIN_ONLY, handler: async ({ body, user, params }) => ({
       body: await requestAtlas(config.atlasAnnouncements, '/' + encodeURIComponent(params.id) + '/actions', {
         command: body.command, reason: body.reason, payoutKey: body.payoutKey, verificationReference: body.verificationReference,

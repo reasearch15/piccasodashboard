@@ -92,3 +92,116 @@ test('admin previews and sends YOLO directly with confirmed completion and a ser
   assert.equal(calls[1].payload.completed, true);
   assert.match(calls[1].payload.actor, /^picasso:/);
 });
+
+test('publication settings survive refresh and a fresh administrator session', async t => {
+  let settings = { automatic: false, manual: false };
+  let approved = false;
+  const atlas = createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'GET') return res.end(JSON.stringify({ settings, publicationApproved: approved, announcements: [] }));
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { automatic, manual } = JSON.parse(Buffer.concat(chunks));
+    if (!approved && (automatic || manual)) {
+      res.statusCode = 409;
+      return res.end(JSON.stringify({ code: 'PUBLICATION_NOT_APPROVED' }));
+    }
+    settings = { automatic, manual };
+    res.end(JSON.stringify(settings));
+  });
+  atlas.listen(0, '127.0.0.1');
+  await once(atlas, 'listening');
+  t.after(() => new Promise(resolve => atlas.close(resolve)));
+  const srv = await startServer({
+    PICASSO_ATLAS_URL: 'http://127.0.0.1:' + atlas.address().port,
+    PICASSO_ATLAS_TOKEN: 'test-credential-not-used-in-production',
+  });
+  t.after(() => srv.close());
+  const route = '/api/cashout-announcements';
+  const both = { automatic: true, manual: true };
+  const admin = srv.client();
+  assert.equal((await admin.login(srv.adminUsername, srv.adminPassword)).status, 200);
+  const rejected = await admin.post(route + '/settings', both);
+  assert.equal(rejected.status, 409);
+  assert.match(rejected.json.error, /approval|approved/);
+  assert.deepEqual((await admin.get(route)).json.settings, { automatic: false, manual: false });
+  approved = true;
+  assert.equal((await admin.post(route + '/settings', { automatic: 'true', manual: true })).status, 400);
+  assert.equal((await admin.post(route + '/settings', both, { csrf: false })).status, 403);
+  assert.deepEqual((await admin.post(route + '/settings', both)).json, both);
+  assert.deepEqual((await admin.get(route)).json.settings, both);
+  assert.equal((await admin.post('/api/auth/logout', {})).status, 204);
+  const freshAdmin = srv.client();
+  assert.equal((await freshAdmin.login(srv.adminUsername, srv.adminPassword)).status, 200);
+  assert.deepEqual((await freshAdmin.get(route)).json.settings, both);
+});
+test('publication controls use the saved response instead of stale renders or checkbox state', async () => {
+  const { readFileSync } = require('node:fs');
+  const { runInNewContext } = require('node:vm');
+  const elements = new Map();
+  const box = name => elements.get('announcement-' + name);
+  const get = id => elements.get(id) ?? null;
+  const element = id => ({ id, addEventListener() {}, classList: { add() {}, remove() {} } });
+  for (const id of ['content', 'heading', 'notice', 'confirm-settlement', 'confirm-reset-password', 'password-dialog', 'reset', 'logout']) {
+    elements.set(id, element(id));
+  }
+  const content = get('content');
+  const button = element('save-settings');
+  content.querySelectorAll = () => ['automatic', 'manual'].map(box).filter(Boolean);
+  Object.defineProperty(content, 'innerHTML', {
+    set(html) {
+      for (const name of ['automatic', 'manual']) {
+        const openingTag = html.match(new RegExp('<input id="announcement-' + name + '"[^>]*>'))?.[0];
+        if (openingTag) elements.set('announcement-' + name, {
+          ...element('announcement-' + name), type: 'checkbox', checked: /\bchecked\b/.test(openingTag),
+        });
+      }
+    }
+  });
+  const original = { automatic: false, manual: false };
+  let stored = original;
+  let staleResponse;
+  let delayRead = false;
+  const respond = (data, status = 200) => ({ ok: status === 200, status, json: async () => data });
+  const context = {
+    URL, Intl, clearTimeout, setTimeout: () => 0,
+    document: {
+      currentScript: { src: 'http://fixture/assets/mock/app.js' },
+      getElementById: get, querySelectorAll: () => [], querySelector: () => button,
+    },
+    fetch: async (path, options) => {
+      if (path === '/api/cashout-games') return respond({ games: [] });
+      if (path.endsWith('/settings')) {
+        stored = JSON.parse(options.body);
+        return respond(stored);
+      }
+      if (delayRead) {
+        delayRead = false;
+        return new Promise(resolve => { staleResponse = () => resolve(respond({ settings: original, announcements: [] })); });
+      }
+      return respond({ settings: stored, announcements: [] });
+    }
+  };
+  const src = readFileSync(require.resolve('../public/app.js'), 'utf8');
+  runInNewContext(src.slice(0, src.indexOf('(async()=>{try{session=')) + '\n' +
+    'session = { user: { role: "admin" }, csrfToken: "test" }; page = "announcements";' +
+    'globalThis.dashboard = { render, save: actions.announcementssettings };', context);
+  await context.dashboard.render();
+  assert.equal(box('manual').checked, false);
+  delayRead = true;
+  const staleRender = context.dashboard.render();
+  box('automatic').checked = true;
+  box('manual').checked = true;
+  await context.dashboard.save();
+  staleResponse();
+  await staleRender;
+  await context.dashboard.render();
+  assert.equal(box('automatic').checked, true);
+  assert.equal(box('manual').checked, true);
+  assert.match(get('notice').textContent, /settings saved/);
+
+  stored = { automatic: false, manual: true };
+  await context.dashboard.render();
+  assert.equal(box('automatic').checked, false, 'a render must use current server settings');
+  assert.equal(box('manual').checked, true);
+});

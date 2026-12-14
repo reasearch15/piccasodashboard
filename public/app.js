@@ -81,6 +81,15 @@ function attention(){setAttentionCount(view.pendingCount);return `<div class="pa
 
 const announcementPath = '/api/cashout-announcements';
 let previewTimer, manualSubmission, announcementCursor;
+let publicationDraft, savingPublicationSettings = false, renderGeneration = 0;
+
+function readPublicationControls() {
+  return { automatic: $('announcement-automatic').checked, manual: $('announcement-manual').checked };
+}
+
+function isPublicationControl(id) {
+  return id === 'announcement-automatic' || id === 'announcement-manual';
+}
 function announcementFields() {
   return { gameId: $('announcement-game').value, amount: $('announcement-amount').value.trim() };
 }
@@ -113,8 +122,8 @@ function announcementPreview() {
   }, 220);
 }
 function announcements() {
-  if (view.unavailable) return '<div class="panel empty">Announcement service unavailable.</div>';
-  const settings = view.settings;
+  if (view.announcementLoadError) return '<div class="panel empty">' + safe(view.announcementLoadError) + '</div>';
+  const settings = publicationDraft ?? view.settings;
   const options = view.games.map(game => `<option value="${safe(game.id)}">${safe(game.name)}</option>`).join('');
   const rows = view.announcements.map(row => {
     const controls = {
@@ -137,17 +146,17 @@ function announcements() {
     <label class="announcement-check"><input type="checkbox" id="announcement-confirmed"> I confirm that the payment was completed.</label>
     <div class="field"></div><button class="btn" id="send-announcement" data-do="sendannouncement">Send to Channel</button>
     <p class="small">Confirm only completed payments. When manual publishing is enabled, Send to Channel queues the announcement for delivery.</p></div>
-    <div class="panel form"><h2>Publication Settings</h2><div class="small" id="announcement-permissions">Destination ${safe(view.destination)} · ${safe(view.permissionStatus)}</div>
+    <div class="panel form"><h2>Publication Settings</h2>${view.publicationApproved === false ? '<p class="small">Public publishing has not been approved. Automatic and manual publishing cannot be enabled yet.</p>' : ''}<div class="small" id="announcement-permissions">Destination ${safe(view.destination)} · ${safe(view.permissionStatus)}</div>
     <div class="field"><label class="announcement-check"><input id="announcement-automatic" type="checkbox" ${settings.automatic ? 'checked' : ''}> Enable automatic announcements</label></div>
     <div class="field"><label class="announcement-check"><input id="announcement-manual" type="checkbox" ${settings.manual ? 'checked' : ''}> Enable manual announcements</label></div>
-    <button class="btn light" data-do="announcementssettings">Save Settings</button> <button class="btn light" data-do="announcementpermissions">Check Channel Permissions</button></div>
+    <button class="btn light" data-do="announcementssettings" ${savingPublicationSettings ? 'disabled' : ''}>Save Settings</button> <button class="btn light" data-do="announcementpermissions">Check Channel Permissions</button></div>
     <div class="panel announcement-history"><h2>Announcement History</h2>${rows || '<div class="empty">No announcements</div>'}${announcementCursor ? '<button class="btn light" data-do="announcementnewest">Newest</button>' : ''}
     ${view.nextCursor ? '<button class="btn light" data-do="announcementolder">Older</button>' : ''}</div></div>`;
 }
-const views={announcements,payments,cashout,calculations,settlements,staff,trash,attention},loaders={announcements:async()=>{try{const [history,catalog]=await Promise.all([api(announcementPath+(announcementCursor?'?cursor='+encodeURIComponent(announcementCursor):'')),api('/api/cashout-games')]);return {...history,games:catalog.games}}catch{return {unavailable:true}}},payments:()=>api('/api/payments'),cashout:async()=>{const [requests,catalog]=await Promise.all([api('/api/cashouts'),api('/api/cashout-games')]);return {...requests,games:catalog.games}},calculations:()=>api('/api/calculations'),settlements:()=>api('/api/settlements'),staff:()=>api('/api/staff'),trash:()=>api('/api/trash'),attention:()=>api('/api/attention')},titles={announcements:'Cash-Out Announcements',payments:'Payments',cashout:'Cash Out',calculations:'Calculations',settlements:'Settlement History',staff:'Staff Management',trash:'Not Ours',attention:'Admin Attention'};
-async function render(){if(restricted(page)&&!admin())page='payments';const current=page;document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x.dataset.page===current));$('heading').textContent=titles[current];let data;try{data=await loaders[current]()}catch(e){return note(e.message)}if(current!==page)return;view=data;
+const views={announcements,payments,cashout,calculations,settlements,staff,trash,attention},loaders={announcements:async()=>{try{const [history,catalog]=await Promise.all([api(announcementPath+(announcementCursor?'?cursor='+encodeURIComponent(announcementCursor):'')),api('/api/cashout-games')]);return {...history,games:catalog.games}}catch(error){return {announcementLoadError:error.message}}},payments:()=>api('/api/payments'),cashout:async()=>{const [requests,catalog]=await Promise.all([api('/api/cashouts'),api('/api/cashout-games')]);return {...requests,games:catalog.games}},calculations:()=>api('/api/calculations'),settlements:()=>api('/api/settlements'),staff:()=>api('/api/staff'),trash:()=>api('/api/trash'),attention:()=>api('/api/attention')},titles={announcements:'Cash-Out Announcements',payments:'Payments',cashout:'Cash Out',calculations:'Calculations',settlements:'Settlement History',staff:'Staff Management',trash:'Not Ours',attention:'Admin Attention'};
+async function render(){if(restricted(page)&&!admin())page='payments';const current=page,generation=++renderGeneration;document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x.dataset.page===current));$('heading').textContent=titles[current];let data;try{data=await loaders[current]()}catch(e){return note(e.message)}if(current!==page||generation!==renderGeneration)return;view=data;
   // Live refreshes must not wipe what someone is typing.
-  const kept=[...$('content').querySelectorAll('input[id],select[id]')].map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]),focused=document.activeElement?.id;
+  const kept=[...$('content').querySelectorAll('input[id],select[id]')].filter(x=>!isPublicationControl(x.id)).map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]),focused=document.activeElement?.id;
   $('content').innerHTML=views[current]();
   kept.forEach(([id,v])=>{const x=$(id);if(x){if(x.type==='checkbox')x.checked=v;else x.value=v}});if($('show-staff-password'))actions.showstaffpassword();if($('show-own-password'))actions.showownpassword();if(focused&&$(focused))$(focused).focus();if(current==='announcements')announcementPreview()}
 
@@ -185,8 +194,28 @@ const actions={
       ' · Editing ' + (info.canEdit ? 'allowed' : 'unavailable') + ' · Deletion ' + (info.canDelete ? 'allowed' : 'unavailable');
   },
   async announcementssettings() {
-    await post(announcementPath + '/settings', { automatic: $('announcement-automatic').checked, manual: $('announcement-manual').checked });
-    note('Settings saved.');
+    if (savingPublicationSettings) return;
+    const requested = readPublicationControls();
+    publicationDraft = requested;
+    savingPublicationSettings = true;
+    const button = document.querySelector('[data-do="announcementssettings"]');
+    if (button) button.disabled = true;
+    try {
+      const saved = await post(announcementPath + '/settings', requested);
+      if (saved?.automatic !== requested.automatic || saved?.manual !== requested.manual) {
+        throw new Error('The server did not confirm the requested settings. Reload to check the saved values.');
+      }
+      if (page === 'announcements') {
+        ++renderGeneration;
+        if (view.settings) view.settings = saved;
+      }
+      if (publicationDraft === requested) publicationDraft = undefined;
+      note('Publication settings saved.');
+    } finally {
+      savingPublicationSettings = false;
+      const currentButton = document.querySelector('[data-do="announcementssettings"]');
+      if (currentButton) currentButton.disabled = false;
+    }
   },
   async announcementaction(key) {
     const [id, command] = key.split(':');
@@ -237,6 +266,7 @@ const actions={
 $('content').addEventListener('input', event => { if (['announcement-game','announcement-amount'].includes(event.target.id)) announcementPreview(); });
 $('content').onclick=async e=>{const b=e.target.closest('[data-do]');if(!b||!actions[b.dataset.do])return;try{await actions[b.dataset.do](b.dataset.id);if(!['settle','showstaffpassword','showownpassword','resetpassword','toggletest','announcementpermissions'].includes(b.dataset.do))await render()}catch(err){note(err.message)}};
 $('content').addEventListener('change', event => {
+  if (isPublicationControl(event.target.id)) publicationDraft = readPublicationControls();
   const key = event.target.dataset.notOursFilter;
   if (page !== 'trash' || !Object.hasOwn(notOursFilters, key)) return;
   notOursFilters[key] = event.target.value;

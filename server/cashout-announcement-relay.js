@@ -30,6 +30,9 @@ async function requestAtlas(config, path, body, signal) {
     throw checkedError(503, 'Announcement service unavailable.');
   }
   const result = await response.json().catch(() => null);
+  if (path === '/settings' && response.status === 409 && result?.code === 'PUBLICATION_NOT_APPROVED') {
+    throw checkedError(409, 'Public publishing has not been approved. No settings were saved.');
+  }
   if (!response.ok || !result) {
     throw checkedError(response.status === 400 || response.status === 409 ? response.status : 503,
       response.status === 409 ? 'Announcement conflicts with an existing record, is disabled, or needs verification.' :
