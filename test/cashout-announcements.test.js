@@ -50,7 +50,7 @@ test('requires a catalog game when enforced and completion records a private dur
   }
 });
 
-test('YOLO announcement preview forwards the catalog label and rejects unknown game IDs', async t => {
+test('admin previews and sends YOLO directly with confirmed completion and a server-derived actor', async t => {
   const calls = [];
   const atlas = createServer(async (req, res) => {
     const chunks = [];
@@ -58,7 +58,8 @@ test('YOLO announcement preview forwards the catalog label and rejects unknown g
     const payload = JSON.parse(Buffer.concat(chunks));
     calls.push({ path: req.url, payload });
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ templateVersion: 1, html: '<b>Game:</b> ' + payload.gameName }));
+    res.end(JSON.stringify(req.url.endsWith('/events') ? { eventId: payload.eventId, status: 'pending' } :
+      { templateVersion: 1, html: '<b>Game:</b> ' + payload.gameName }));
   });
   atlas.listen(0, '127.0.0.1');
   await once(atlas, 'listening');
@@ -80,4 +81,14 @@ test('YOLO announcement preview forwards the catalog label and rejects unknown g
     path: '/internal/v1/picasso-announcements/preview',
     payload: { gameId: 'yolo', gameName: 'YOLO', amountCents: 4250 },
   }]);
+  const submitPath = '/api/cashout-announcements';
+  const submission = { gameId: 'yolo', amount: '42.50', reference: 'external:fixture', eventId: crypto.randomUUID() };
+  assert.equal((await admin.post(submitPath, submission)).status, 400);
+  assert.equal((await admin.post(submitPath, { ...submission, completed: true }, { csrf: false })).status, 403);
+  const submitted = await admin.post(submitPath, { ...submission, completed: true, actor: 'spoofed' });
+  assert.equal(submitted.json.status, 'pending');
+  assert.equal(calls[1].path, '/internal/v1/picasso-announcements/events');
+  assert.equal(calls[1].payload.reference, submission.reference);
+  assert.equal(calls[1].payload.completed, true);
+  assert.match(calls[1].payload.actor, /^picasso:/);
 });

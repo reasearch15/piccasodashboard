@@ -118,14 +118,14 @@ function announcements() {
   const options = view.games.map(game => `<option value="${safe(game.id)}">${safe(game.name)}</option>`).join('');
   const rows = view.announcements.map(row => {
     const controls = {
-      held: [row.verifier ? 'release' : 'verify'],
+      held: [row.source === 'manual' || row.verifier ? 'release' : 'verify'],
       failed: ['retry'],
       unknown: ['reconcile'],
       published: ['correct','remove'],
     }[row.status] || [];
-    const buttons = controls.map(command => `<button class="btn light" data-do="announcementaction" data-id="${safe(row.id)}:${command}">${command[0].toUpperCase() + command.slice(1)}</button>`).join('');
+    const buttons = controls.map(command => `<button class="btn light" data-do="announcementaction" data-id="${safe(row.id)}:${command}">${command === 'release' && row.source === 'manual' ? 'Send to Channel' : command[0].toUpperCase() + command.slice(1)}</button>`).join('');
     return `<div class="item"><div class="details"><div class="name">${safe(row.gameName)} · ${money(row.amountCents)}</div>
-      <div class="small">${safe(row.source)} · ${safe(row.reference)} · ${safe(row.actor)} · ${row.verifier ? 'Verified' : 'Review required'}</div>
+      <div class="small">${safe(row.source)} · ${safe(row.reference)} · ${safe(row.actor)} · ${row.source === 'manual' ? 'Admin confirmed' : row.verifier ? 'Verified' : 'Review required'}</div>
       <details><summary>Details</summary><div class="small">Created ${stamp(row.createdAt)} · Published ${stamp(row.publishedAt)} · Telegram ID ${safe(row.telegramMessageId || '—')}</div></details></div>
       <span class="pill">${safe(row.status)}</span>${buttons}</div>`;
   }).join('');
@@ -136,7 +136,7 @@ function announcements() {
     <pre id="announcement-preview" class="announcement-preview" aria-live="polite">Select a game and enter an amount to preview.</pre>
     <label class="announcement-check"><input type="checkbox" id="announcement-confirmed"> I confirm that the payment was completed.</label>
     <div class="field"></div><button class="btn" id="send-announcement" data-do="sendannouncement">Send to Channel</button>
-    <p class="small">Submissions require independent payment verification before release.</p></div>
+    <p class="small">Confirm only completed payments. When manual publishing is enabled, Send to Channel queues the announcement for delivery.</p></div>
     <div class="panel form"><h2>Publication Settings</h2><div class="small" id="announcement-permissions">Destination ${safe(view.destination)} · ${safe(view.permissionStatus)}</div>
     <div class="field"><label class="announcement-check"><input id="announcement-automatic" type="checkbox" ${settings.automatic ? 'checked' : ''}> Enable automatic announcements</label></div>
     <div class="field"><label class="announcement-check"><input id="announcement-manual" type="checkbox" ${settings.manual ? 'checked' : ''}> Enable manual announcements</label></div>
@@ -168,9 +168,12 @@ const actions={
     if (!manualSubmission || manualSubmission.signature !== signature) manualSubmission = { signature, eventId: crypto.randomUUID() };
     button.disabled = true;
     try {
-      await post(announcementPath, { ...body, eventId: manualSubmission.eventId });
-      $('announcement-confirmed').checked = false;
-      note('Announcement submitted for independent verification.');
+      const result = await post(announcementPath, { ...body, eventId: manualSubmission.eventId });
+      const confirmed = $('announcement-confirmed');
+      if (confirmed) confirmed.checked = false;
+      note(result.status === 'held' ? 'Payment confirmed. Announcement held because publishing is disabled.' :
+        result.status === 'pending' || result.status === 'dispatching' ? 'Announcement queued for Telegram.' :
+          'Announcement already recorded. Check Announcement History for delivery status.');
     } finally { button.disabled = false; }
   },
   announcementnewest() { announcementCursor = undefined; },
@@ -187,7 +190,8 @@ const actions={
   },
   async announcementaction(key) {
     const [id, command] = key.split(':');
-    const reason = prompt('Reason for ' + command);
+    const manualSend = command === 'release' && view.announcements.some(row => row.id === id && row.source === 'manual');
+    const reason = manualSend ? 'Administrator confirmed completed payment and requested publication.' : prompt('Reason for ' + command);
     if (!reason) return;
     const data = { command, reason };
     if (command === 'verify') {

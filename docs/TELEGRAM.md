@@ -47,6 +47,15 @@ New operational cash-out messages include the saved game name, for example
 Rows without a game remain completable and display **Game not recorded** in
 the dashboard.
 
+## Manual cash-out announcements
+
+An administrator selects a game, enters the completed payout's USD amount and
+internal reference, and confirms completion. **Send to Channel** queues delivery
+directly when manual publishing is enabled. Atlas records the administrator's
+confirmation, checks the reference for duplicates, and verifies Telegram posting
+permissions before sending. If publishing is disabled, the announcement stays
+held and can be sent explicitly from history after publishing is enabled.
+
 ## Environment variables
 
 See `.env.example`. Required when `PICASSO_TELEGRAM_MODE` is `polling` or `webhook`:
