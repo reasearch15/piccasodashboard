@@ -205,3 +205,60 @@ test('publication controls use the saved response instead of stale renders or ch
   assert.equal(box('automatic').checked, false, 'a render must use current server settings');
   assert.equal(box('manual').checked, true);
 });
+test('relay reports an outage and resumes the same durable event after a restart', async () => {
+  const requests = [];
+  let available = false;
+  const atlas = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks));
+    requests.push(payload.eventId);
+    res.setHeader('Content-Type', 'application/json');
+    if (!available) {
+      res.statusCode = 503;
+      res.end('{}');
+    } else {
+      res.end(JSON.stringify({ id: 'atlas-fixture', eventId: payload.eventId }));
+    }
+  });
+  atlas.listen(0, '127.0.0.1');
+  await once(atlas, 'listening');
+  const config = {
+    PICASSO_LEDGER_MODE: 'production', PICASSO_PAYMENT_START_AT: '2026-01-01T00:00:00Z',
+    PICASSO_ATLAS_URL: 'http://127.0.0.1:' + atlas.address().port,
+    PICASSO_ATLAS_TOKEN: 'test-credential-not-used-in-production',
+  };
+  const relayHealth = '/internal/announcement-relay-health';
+  const until = async predicate => {
+    for (let i = 0; i < 50; i++) {
+      if (await predicate()) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail('Relay state did not change in time');
+  };
+  let srv = await startServer(config);
+  try {
+    const requester = { id: 'fixture', username: 'fixture' };
+    const id = srv.ledger.createCashout({ method: 'Chime', name: 'fixture', amount: '12', gameId: 'juwa' }, requester);
+    assert.equal(srv.ledger.completeCashoutFromTelegram(id, { telegramUserId: 1, displayName: 'fixture' }), true);
+    assert.equal((await srv.client().get(relayHealth, { headers: { 'X-Forwarded-For': '192.0.2.1' } })).status, 404);
+    const event = () => srv.ledger.db.prepare('SELECT * FROM cashout_announcement_events WHERE cashout_id = ?').get(id);
+    await until(() => event().last_error === 'atlas_unavailable');
+    const original = event().event_id;
+    assert.equal(event().state, 'pending');
+    assert.equal((await srv.client().get(relayHealth)).json.retrying, 1);
+    assert.equal(srv.ledger.getCashout(id).status, 'done');
+
+    const reuse = { dataDir: srv.dataDir, adminPassword: srv.adminPassword };
+    await srv.close({ keep: true });
+    available = true;
+    srv = await startServer(config, reuse);
+    await until(() => event().state === 'accepted');
+    assert.deepEqual(requests, [original, original]);
+    assert.equal(event().attempt_count, 2);
+    assert.equal((await srv.client().get(relayHealth)).json.retrying, 0);
+  } finally {
+    await srv.close();
+    await new Promise(resolve => atlas.close(resolve));
+  }
+});

@@ -450,6 +450,13 @@ function createApp(config) {
         return send(res, 503, { ok: false });
       }
     }
+    if (pathname === '/internal/announcement-relay-health') {
+      if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||
+          req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.headers.forwarded) {
+        return send(res, 404, { error: 'Not found.' });
+      }
+      return send(res, 200, relay.health());
+    }
     if (pathname === '/favicon.ico') { res.writeHead(204, SECURITY_HEADERS); return res.end(); }
     const versioned = pathname.startsWith(frontend.versioned);
     const file = frontend.assets.get(pathname.slice(versioned ? frontend.versioned.length : 1));

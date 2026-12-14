@@ -42,9 +42,10 @@ async function requestAtlas(config, path, body, signal) {
 }
 
 function createRelay(config, db) {
-  if (!config) return { stop() {} };
+  if (!config) return { stop() {}, health: () => ({ enabled: false }) };
   const controller = new AbortController();
   let running = false;
+  let lastSuccessfulTick = null;
   async function tick() {
     if (running || controller.signal.aborted) return;
     running = true;
@@ -64,13 +65,25 @@ function createRelay(config, db) {
             .run(permanent ? 'failed' : 'pending', Date.now() + delay, permanent ? 'event_rejected' : 'atlas_unavailable', row.event_id);
         }
       }
+      if (!controller.signal.aborted) lastSuccessfulTick = Date.now();
     } finally {
       running = false;
     }
   }
   const timer = setInterval(() => void tick().catch(() => console.error('Announcement relay database operation failed.')), 3000);
   timer.unref();
-  return { stop() { clearInterval(timer); controller.abort(); } };
+  return {
+    stop() { clearInterval(timer); controller.abort(); },
+    health() {
+      const cutoff = new Date(Date.now() - 120_000).toISOString();
+      const counts = db.prepare(`
+        SELECT count(*) FILTER (WHERE state = 'failed') AS failed,
+               count(*) FILTER (WHERE state = 'pending' AND created_at <= ?) AS stuck,
+               count(*) FILTER (WHERE state = 'pending' AND last_error = 'atlas_unavailable') AS retrying
+        FROM cashout_announcement_events`).get(cutoff);
+      return { enabled: true, healthy: lastSuccessfulTick !== null && Date.now() - lastSuccessfulTick < 90_000, ...counts };
+    },
+  };
 }
 
 function saveCompletionEvent(db, cashout) {
