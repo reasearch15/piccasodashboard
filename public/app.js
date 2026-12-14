@@ -15,7 +15,8 @@ async function api(path, { method = 'GET', body } = {}) {
     headers['X-CSRF-Token'] = session?.csrfToken || '';
   }
   const r = await fetch(path, {
-    method, headers, credentials: 'same-origin', body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+    method, headers, credentials: 'same-origin', cache: 'no-store',
+    body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
   });
   if (r.status === 401) {
     location.replace('/login');
@@ -81,7 +82,8 @@ function attention(){setAttentionCount(view.pendingCount);return `<div class="pa
 
 const announcementPath = '/api/cashout-announcements';
 let previewTimer, manualSubmission, announcementCursor, sendingManualAnnouncement;
-let publicationDraft, savingPublicationSettings = false, renderGeneration = 0;
+let publicationDraft, savingPublicationSettings = false, renderGeneration = 0, announcementRefreshTimer;
+const ANNOUNCEMENT_REFRESH_MS = 2000;
 
 function readPublicationControls() {
   return { automatic: $('announcement-automatic').checked, manual: $('announcement-manual').checked };
@@ -157,7 +159,18 @@ async function render(){if(restricted(page)&&!admin())page='payments';const curr
   // Live refreshes must not wipe what someone is typing.
   const kept=[...$('content').querySelectorAll('input[id],select[id]')].filter(x=>!isPublicationControl(x.id)).map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]),focused=document.activeElement?.id;
   $('content').innerHTML=views[current]();
-  kept.forEach(([id,v])=>{const x=$(id);if(x){if(x.type==='checkbox')x.checked=v;else x.value=v}});if($('show-staff-password'))actions.showstaffpassword();if($('show-own-password'))actions.showownpassword();if(focused&&$(focused))$(focused).focus();if(current==='announcements')announcementPreview()}
+  kept.forEach(([id,v])=>{const x=$(id);if(x){if(x.type==='checkbox')x.checked=v;else x.value=v}});if($('show-staff-password'))actions.showstaffpassword();if($('show-own-password'))actions.showownpassword();if(focused&&$(focused))$(focused).focus();if(current==='announcements')announcementPreview();scheduleAnnouncementRefresh()}
+
+function scheduleAnnouncementRefresh() {
+  clearTimeout(announcementRefreshTimer);
+  announcementRefreshTimer = undefined;
+  const waiting = page === 'announcements' && !view.announcementLoadError && Array.isArray(view.announcements) &&
+    view.announcements.some(row => row.status === 'pending' || row.status === 'dispatching');
+  if (!waiting) return;
+  announcementRefreshTimer = setTimeout(() => {
+    if (page === 'announcements') void render();
+  }, ANNOUNCEMENT_REFRESH_MS);
+}
 
 // Live updates: the stream only says what changed; data is reloaded through
 // the normal authorized APIs. On (re)connect, reload authoritative state.

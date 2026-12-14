@@ -248,6 +248,62 @@ test('manual form sends no reference, reuses the retry ID and starts a new ID af
   assert.notEqual(requests[2].eventId, requests[1].eventId);
 });
 
+test('announcement history refreshes a pending delivery without sending again', async () => {
+  const { readFileSync } = require('node:fs');
+  const { runInNewContext } = require('node:vm');
+  const row = {
+    id: 'announcement-fixture', gameName: 'Game Vault', amountCents: 5000, source: 'manual',
+    reference: 'manual:fixture', actor: 'picasso:fixture', createdAt: '2026-12-14T02:54:47.073Z',
+  };
+  const states = [
+    { ...row, status: 'pending', publishedAt: null, telegramMessageId: null },
+    { ...row, status: 'published', publishedAt: '2026-12-14T02:54:48.153Z', telegramMessageId: '7089' },
+  ];
+  let html = '';
+  let scheduled;
+  const calls = [];
+  const content = {
+    classList: { add() {}, remove() {} }, addEventListener() {},
+    querySelectorAll: () => [],
+    set innerHTML(value) { html = value; },
+  };
+  const stub = () => ({ classList: { add() {}, remove() {} }, addEventListener() {} });
+  const elements = Object.fromEntries(['heading', 'notice', 'confirm-settlement', 'confirm-reset-password', 'password-dialog', 'reset', 'logout'].map(id => [id, stub()]));
+  const context = {
+    URL, Intl, clearTimeout, setTimeout(fn, delay) { scheduled = { fn, delay }; return 1; },
+    document: {
+      currentScript: { src: 'http://fixture/assets/mock/app.js' },
+      getElementById: id => id === 'content' ? content : elements[id] ?? null,
+      querySelectorAll: () => [],
+    },
+    fetch: async (path, options = {}) => {
+      calls.push({ path, method: options.method || 'GET', cache: options.cache });
+      if (path === '/api/cashout-games') return { ok: true, status: 200, json: async () => ({ games: [] }) };
+      const announcement = states[Math.min(calls.filter(call => call.path === '/api/cashout-announcements').length, states.length) - 1];
+      return { ok: true, status: 200, json: async () => ({ settings: { automatic: false, manual: true }, announcements: [announcement], publicationApproved: true, destination: 'channel', permissionStatus: 'Configured' }) };
+    },
+  };
+  const src = readFileSync(require.resolve('../public/app.js'), 'utf8');
+  runInNewContext(src.slice(0, src.indexOf('(async()=>{try{session=')) +
+    'session = { user: { role: "admin" }, csrfToken: "test" }; page = "announcements";\n' +
+    'globalThis.dashboard = { render };', context);
+  await context.dashboard.render();
+  assert.match(html, /Game Vault/);
+  assert.match(html, />pending</);
+  assert.equal(scheduled.delay, 2000);
+  assert.equal(calls.some(call => call.method !== 'GET'), false);
+  assert.equal(calls.find(call => call.path === '/api/cashout-announcements').cache, 'no-store');
+  const refresh = scheduled.fn;
+  scheduled = undefined;
+  refresh();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(html, />published</);
+  assert.match(html, /7089/);
+  assert.equal(scheduled, undefined);
+  assert.equal(calls.filter(call => call.path === '/api/cashout-announcements').length, 2);
+  assert.equal(calls.some(call => call.method !== 'GET'), false);
+});
+
 test('relay reports an outage and resumes the same durable event after a restart', async () => {
   const requests = [];
   let available = false;
