@@ -21,3 +21,20 @@
   .announcements-layout { grid-template-columns: minmax(0, 500px) minmax(0, 1fr); align-items: start; }
   .announcement-history { grid-column: 2; grid-row: 1 / span 2; }
 }
+
+.recovery-search, #recovery-status, .recovery-nav {
+  display:flex; align-items:center; flex-wrap:wrap; gap:.65rem;
+}
+.recovery-search { margin:.4rem 0 1rem; }
+.recovery-search input { flex:1; min-width:0; font-size:1rem; }
+.recovery .not-ours-filters label { flex:1 1 10rem; min-width:0; }
+.recovery .not-ours-filters :is(select,input) { width:100%; min-width:0; }
+#recovery-status { justify-content:space-between; margin:1rem 0; }
+.recovery-nav button:disabled { opacity:.5; cursor:default; }
+.recovery .details { overflow-wrap:anywhere; }
+.recovery .details .small { display:block; line-height:1.4; }
+@media(max-width:600px) {
+  .recovery .item { display:flex; flex-wrap:wrap; justify-content:space-between; }
+  .recovery .details { flex:1 0 100%; min-width:0; }
+  .recovery-nav { width:100%; justify-content:space-between; gap:.25rem; }
+}

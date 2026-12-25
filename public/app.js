@@ -7,15 +7,16 @@ let session=null,page='payments',view={},pendingPreview=null,resetTarget=null;
 const admin=()=>session?.user.role==='admin',restricted=p=>['calculations','settlements','staff','trash','attention','announcements'].includes(p);
 function note(s){$('notice').textContent=s;$('notice').classList.remove('hidden');clearTimeout(note.t);note.t=setTimeout(()=>$('notice').classList.add('hidden'),4000)}
 
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body, signal, recoveryFilters } = {}) {
   const headers = { Accept: 'application/json' };
+  if (recoveryFilters) headers['X-Picasso-Recovery'] = recoveryFilters.toString();
   if (frontendRelease) headers['X-Picasso-Frontend'] = frontendRelease;
   if (method !== 'GET') {
     headers['Content-Type'] = 'application/json';
     headers['X-CSRF-Token'] = session?.csrfToken || '';
   }
   const r = await fetch(path, {
-    method, headers, credentials: 'same-origin', cache: 'no-store',
+    method, headers, signal, credentials: 'same-origin', cache: 'no-store',
     body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
   });
   if (r.status === 401) {
@@ -24,7 +25,7 @@ async function api(path, { method = 'GET', body } = {}) {
   }
   const data = r.status === 204 ? null : await r.json().catch(() => null);
   if (r.status === 409 && data?.code === 'frontend_outdated') location.reload();
-  if (!r.ok) throw new Error(data?.error || 'Request failed (' + r.status + ').');
+  if (!r.ok) throw Object.assign(new Error(data?.error || 'Request failed (' + r.status + ').'), { status: r.status });
   return data;
 }
 
@@ -46,35 +47,134 @@ function cashout(){const a=view.cashouts.slice().sort((a,b)=>(a.status==='pendin
 function calculations(){return `<div class="grid">${METHODS.map(m=>{const t=view.totals[m];return `<div class="panel"><h2>${m}</h2><div class="name">Lifetime Totals</div><div class="row breakdown"><span>Accepted In</span><b>${money(t.acceptedIn)}</b></div><div class="row"><span>Completed Out</span><b>${money(t.completedOut)}</b></div><div class="row"><span>Total Settlements</span><b>${money(t.totalSettlements)}</b></div><div class="name breakdown">Current Running Period</div><div class="row"><span>Running In</span><b>${money(t.runningIn)}</b></div><div class="row"><span>Running Out</span><b>${money(t.runningOut)}</b></div><div class="muted breakdown">Running Balance · Running In − Running Out</div><div class="metric ${t.running<0?'negative':''}">${money(t.running)}</div></div>`}).join('')}</div>`}
 function settlements(){return `<div class="panel"><h2>Settlement History</h2>${view.settlements.slice().reverse().map(s=>{const n=s.number,color=s.color;return `<div class="item report settlement-card" style="--settlement-color:${safe(color)}"><div class="details"><div class="name"><span class="pill settlement-badge">#${n}</span> ${safe(s.method)} · ${safe(s.id)}</div><div class="small">${stamp(s.createdAt)} · Admin ${safe(s.admin)} · Previous cutoff ${safe(s.previousCutoffPaymentId||'None')} · New cutoff ${safe(s.newCutoffPaymentId)}</div><div class="small">Incoming ${money(s.incomingCents)} · Outgoing ${money(s.outgoingCents)} · Net ${money(s.netCents)} · Remaining ${money(s.remainingCents)}</div><details><summary>Complete transaction breakdown</summary><div class="breakdown">${[...s.incoming.map(t=>`<div class="row"><span><b>Incoming · ${safe(t.name)}</b><span class="small">Accepted by: ${safe(t.acceptedBy||'Unknown')} · Accepted ${stamp(t.acceptedAt||t.timestamp)}</span></span><b>+${money(t.amountCents)}</b></div>`),...s.cashouts.map(t=>`<div class="row"><span><b>Cash-out · ${safe(t.name)}</b><span class="small">Requested by: ${safe(t.requestedBy||'Unknown')} · Requested ${stamp(t.timestamp)}</span></span><b>−${money(t.amountCents)}</b></div>`)].join('')||'<div class="small">No transactions</div>'}</div></details></div><strong>${money(s.netCents)}</strong></div>`}).join('')||'<div class="empty">No settlements yet</div>'}</div>`}
 function staff(){return `<div class="panel form"><h2>Create Staff Account</h2><div class="muted field">Usernames are 3–32 characters (letters, numbers, dot, underscore, hyphen). Passwords must be at least 8 characters and are stored only as Argon2id hashes.</div><div class="field"><label for="staffname">Staff Username</label><input id="staffname" maxlength="32" required autocomplete="off" autocapitalize="none" spellcheck="false"></div><div class="field"><label for="staffpassword">Initial Password</label><input id="staffpassword" type="password" minlength="8" maxlength="128" required autocomplete="new-password"></div><label><input id="show-staff-password" type="checkbox" data-do="showstaffpassword"> Show Password</label><div class="field"></div><button class="btn" data-do="addstaff">Create Staff Account</button></div><div class="panel"><h2>Staff List</h2>${view.staff.map(u=>`<div class="item"><span class="details"><b>${safe(u.username)}</b><div class="small">${u.disabled?'Disabled':'Active'} · Created ${stamp(u.createdAt)} · Password is not displayed</div></span><span class="pill">${u.disabled?'Disabled':'Staff'}</span><button class="btn light" data-do="resetpassword" data-id="${safe(u.id)}">Reset Password</button><button class="btn ${u.disabled?'light':'danger'}" data-do="${u.disabled?'enablestaff':'disablestaff'}" data-id="${safe(u.id)}">${u.disabled?'Enable':'Disable'}</button></div>`).join('')||'<div class="empty">No staff accounts yet</div>'}</div><div class="panel form"><h2>Change Your Password</h2><div class="muted field">Signed in as ${safe(session.user.username)}. Changing your password signs out every other session.</div><div class="field"><label for="current-password">Current Password</label><input id="current-password" type="password" maxlength="128" autocomplete="current-password"></div><div class="field"><label for="new-password">New Password</label><input id="new-password" type="password" minlength="8" maxlength="128" autocomplete="new-password"></div><div class="field"><label for="confirm-password">Confirm New Password</label><input id="confirm-password" type="password" minlength="8" maxlength="128" autocomplete="new-password"></div><label><input id="show-own-password" type="checkbox" data-do="showownpassword"> Show Passwords</label><div class="field"></div><button class="btn" data-do="changepassword">Change Password</button></div>`}
-const notOursFilters = { actor: '', method: '', date: '' };
-function localDateKey(timestamp) {
-  if (!timestamp) return '';
-  const date = new Date(timestamp);
-  return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
-    .map(n => String(n).padStart(2, '0')).join('-');
-}
+const notOursFilters = { q: '', actor: '', method: '', date: '' };
+const recoveryPages = [''];
+let searchTimer, recoveryRequest;
+
 function trash() {
-  const entries = view.payments;
-  const actorKey = p => p.deletedById || p.deletedBy || 'Unknown';
-  const actors = new Map(entries.map(p => [actorKey(p), p.deletedBy || 'Unknown']));
-  const options = (values, selected) => Array.from(values, ([value, label]) =>
-    `<option value="${safe(value)}"${value === selected ? ' selected' : ''}>${safe(label)}</option>`).join('');
-  const rows = entries.filter(p => (!notOursFilters.actor || actorKey(p) === notOursFilters.actor)
-    && (!notOursFilters.method || p.method === notOursFilters.method)
-    && (!notOursFilters.date || localDateKey(p.deletedAt) === notOursFilters.date))
-    .sort((a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt));
-  return `<div class="panel"><h2>Payments Marked Not Ours</h2>
+  const { q, method, date } = notOursFilters;
+  return `<div class="panel recovery"><h2>Payments Marked Not Ours</h2>
+    <label for="recovery-query">Search payments</label>
+    <div class="recovery-search"><input id="recovery-query" type="text" maxlength="100" autocomplete="off"
+      placeholder="Sender, account, ID, staff, method or amount" value="${safe(q)}">
+      <button class="btn light" data-recovery="clear">Clear</button></div>
     <div class="not-ours-filters">
-      <label>Decided by <select data-not-ours-filter="actor"><option value="">Everyone</option>${options(actors, notOursFilters.actor)}</select></label>
-      <label>Method <select data-not-ours-filter="method"><option value="">All methods</option>${options(METHODS.map(m => [m,m]), notOursFilters.method)}</select></label>
-      <label>Decision date <input type="date" data-not-ours-filter="date" value="${safe(notOursFilters.date)}"></label>
+      <label>Decided by <select id="recovery-actor" data-not-ours-filter="actor"><option value="">Everyone</option></select></label>
+      <label>Method <select data-not-ours-filter="method"><option value="">All methods</option>${METHODS.map((m) => `<option ${method === m ? 'selected' : ''}>${safe(m)}</option>`).join('')}</select></label>
+      <label>Decision date <input type="date" data-not-ours-filter="date" value="${safe(date)}"></label>
     </div>
-    ${rows.map(p => `<div class="item red"><span class="details">${safe(p.method)} · ${safe(p.name)}
+    <div id="recovery-status" role="status"></div><div id="recovery-rows"></div></div>`;
+}
+
+function recoveryRows(payments) {
+  return (
+    payments
+      .map(
+        (
+          p,
+        ) => `<div class="item red"><span class="details"><strong>${safe(p.method)} · ${safe(p.name)}</strong>
       <span class="small">Receiving account ${safe(p.recipient || 'Unknown')} · Received ${stamp(p.receivedAt)}</span>
       <span class="small">${p.legacyDeleted ? 'Legacy deletion by' : 'Marked Not Ours by'} ${safe(p.deletedBy || 'Unknown')} · ${stamp(p.deletedAt)}</span>
-      </span><b>${money(p.amountCents)}</b><button class="btn light" data-do="restore" data-id="${safe(p.id)}">Restore</button></div>`).join('')
-      || '<div class="empty">No matching payments</div>'}</div>`;
+      <span class="small">ID ${safe(p.id)}</span>
+      </span><b>${money(p.amountCents)}</b><button class="btn light" data-do="restore" data-id="${safe(p.id)}">Restore</button></div>`,
+      )
+      .join('') || '<div class="empty">No matching payments</div>'
+  );
 }
+
+async function renderRecovery(generation) {
+  if (!$('recovery-query')) $('content').innerHTML = trash();
+  if (searchTimer) return;
+  recoveryRequest?.abort();
+  recoveryRequest = new AbortController();
+  const status = $('recovery-status'),
+    rows = $('recovery-rows');
+  const params = new URLSearchParams({ ...notOursFilters, limit: '50' });
+  if (notOursFilters.date) {
+    const midnight = new Date(notOursFilters.date + 'T00:00:00');
+    params.set('start', midnight.toISOString());
+    const next = new Date(midnight.getFullYear(), midnight.getMonth(), midnight.getDate() + 1);
+    params.set('end', next.toISOString());
+  }
+  if (recoveryPages.at(-1)) params.set('cursor', recoveryPages.at(-1));
+  status.textContent = 'Loading payments…';
+  try {
+    const data = await api('/api/trash?filters=header', {
+      recoveryFilters: params,
+      signal: recoveryRequest.signal,
+    });
+    if (generation !== renderGeneration || page !== 'trash') return;
+    if (!data.payments.length && recoveryPages.length > 1) {
+      recoveryPages.length = 1;
+      return render();
+    }
+    view = data;
+    const select = $('recovery-actor'),
+      selected = notOursFilters.actor;
+    const actors = new Map(data.actors.map((a) => [a.id, a.name]));
+    if (selected && !actors.has(selected))
+      actors.set(
+        selected,
+        select.value === selected ? select.selectedOptions[0].textContent : 'Unavailable staff',
+      );
+    const options =
+      '<option value="">Everyone</option>' +
+      [...actors].map(([id, name]) => `<option value="${safe(id)}">${safe(name)}</option>`).join('');
+    if (select.dataset.options !== options) {
+      select.innerHTML = options;
+      select.value = selected;
+      select.dataset.options = options;
+    }
+    status.innerHTML = `<strong>${data.total} matching payment${data.total === 1 ? '' : 's'}</strong>
+      <span class="recovery-nav"><button class="btn light" data-recovery="prev" ${recoveryPages.length === 1 ? 'disabled' : ''}>Previous</button>
+      Page ${recoveryPages.length} <button class="btn light" data-recovery="next" ${data.nextCursor ? '' : 'disabled'}>Next</button></span>`;
+    rows.innerHTML = recoveryRows(data.payments);
+  } catch (error) {
+    if (generation !== renderGeneration || page !== 'trash') return;
+    rows.textContent = '';
+    status.innerHTML = `${safe(error.message)} <button class="btn light" data-recovery="retry">Retry</button>`;
+  }
+}
+
+function resetRecovery(delay = 0) {
+  clearTimeout(searchTimer);
+  searchTimer = null;
+  recoveryPages.length = 1;
+  ++renderGeneration;
+  recoveryRequest?.abort();
+  $('recovery-rows').textContent = '';
+  $('recovery-status').textContent = 'Loading payments…';
+  if (!delay) return render();
+  searchTimer = setTimeout(() => {
+    searchTimer = null;
+    if (page === 'trash') render();
+  }, delay);
+}
+
+$('content').addEventListener('input', (e) => {
+  if (page === 'trash' && e.target.id === 'recovery-query') {
+    notOursFilters.q = e.target.value;
+    resetRecovery(e.target.value ? 300 : 0);
+  }
+});
+$('content').addEventListener('keydown', (e) => {
+  if (page === 'trash' && e.target.id === 'recovery-query' && e.key === 'Enter' && !e.isComposing)
+    resetRecovery();
+});
+$('content').addEventListener('click', (e) => {
+  const action = e.target.dataset.recovery;
+  if (!action || page !== 'trash') return;
+  if (action === 'clear') {
+    const input = $('recovery-query');
+    input.value = notOursFilters.q = '';
+    input.focus();
+    return resetRecovery();
+  }
+  if (action === 'next' && view.nextCursor) recoveryPages.push(view.nextCursor);
+  if (action === 'prev' && recoveryPages.length > 1) recoveryPages.pop();
+  $('recovery-rows').textContent = '';
+  render();
+});
 
 const ATTENTION_TYPES={total_in_adjustment:'Total In Adjustment',total_out_adjustment:'Total Out Adjustment',unrecognized_financial:'Unrecognized Financial Notification'},signed=c=>c===null||c===undefined?'Amount not recognized':(c<0?'−':'+')+money(Math.abs(c));
 function setAttentionCount(n){const b=$('attention-count');if(b){b.textContent=n;b.classList.toggle('hidden',!n)}}
@@ -154,8 +254,13 @@ function announcements() {
     <div class="panel announcement-history"><h2>Announcement History</h2>${rows || '<div class="empty">No announcements</div>'}${announcementCursor ? '<button class="btn light" data-do="announcementnewest">Newest</button>' : ''}
     ${view.nextCursor ? '<button class="btn light" data-do="announcementolder">Older</button>' : ''}</div></div>`;
 }
-const views={announcements,payments,cashout,calculations,settlements,staff,trash,attention},loaders={announcements:async()=>{try{const [history,catalog]=await Promise.all([api(announcementPath+(announcementCursor?'?cursor='+encodeURIComponent(announcementCursor):'')),api('/api/cashout-games')]);return {...history,games:catalog.games}}catch(error){return {announcementLoadError:error.message}}},payments:()=>api('/api/payments'),cashout:async()=>{const [requests,catalog]=await Promise.all([api('/api/cashouts'),api('/api/cashout-games')]);return {...requests,games:catalog.games}},calculations:()=>api('/api/calculations'),settlements:()=>api('/api/settlements'),staff:()=>api('/api/staff'),trash:()=>api('/api/trash'),attention:()=>api('/api/attention')},titles={announcements:'Cash-Out Announcements',payments:'Payments',cashout:'Cash Out',calculations:'Calculations',settlements:'Settlement History',staff:'Staff Management',trash:'Not Ours',attention:'Admin Attention'};
-async function render(){if(restricted(page)&&!admin())page='payments';const current=page,generation=++renderGeneration;document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x.dataset.page===current));$('heading').textContent=titles[current];let data;try{data=await loaders[current]()}catch(e){return note(e.message)}if(current!==page||generation!==renderGeneration)return;view=data;
+const views={announcements,payments,cashout,calculations,settlements,staff,trash,attention},loaders={announcements:async()=>{try{const [history,catalog]=await Promise.all([api(announcementPath+(announcementCursor?'?cursor='+encodeURIComponent(announcementCursor):'')),api('/api/cashout-games')]);return {...history,games:catalog.games}}catch(error){return {announcementLoadError:error.message}}},payments:()=>api('/api/payments'),cashout:async()=>{const [requests,catalog]=await Promise.all([api('/api/cashouts'),api('/api/cashout-games')]);return {...requests,games:catalog.games}},calculations:()=>api('/api/calculations'),settlements:()=>api('/api/settlements'),staff:()=>api('/api/staff'),attention:()=>api('/api/attention')},titles={announcements:'Cash-Out Announcements',payments:'Payments',cashout:'Cash Out',calculations:'Calculations',settlements:'Settlement History',staff:'Staff Management',trash:'Not Ours',attention:'Admin Attention'};
+async function render(){if(restricted(page)&&!admin())page='payments';const current=page,generation=++renderGeneration;document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x.dataset.page===current));$('heading').textContent=titles[current];
+  if (current==='trash') return renderRecovery(generation);
+  clearTimeout(searchTimer);
+  searchTimer=null;
+  recoveryRequest?.abort();
+  let data;try{data=await loaders[current]()}catch(e){return note(e.message)}if(current!==page||generation!==renderGeneration)return;view=data;
   // Live refreshes must not wipe what someone is typing.
   const kept=[...$('content').querySelectorAll('input[id],select[id]')].filter(x=>!isPublicationControl(x.id)).map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]),focused=document.activeElement?.id;
   $('content').innerHTML=views[current]();
@@ -280,13 +385,16 @@ const actions={
 };
 
 $('content').addEventListener('input', event => { if (['announcement-game','announcement-amount'].includes(event.target.id)) announcementPreview(); });
-$('content').onclick=async e=>{const b=e.target.closest('[data-do]');if(!b||!actions[b.dataset.do])return;try{await actions[b.dataset.do](b.dataset.id);if(!['settle','showstaffpassword','showownpassword','resetpassword','toggletest','announcementpermissions'].includes(b.dataset.do))await render()}catch(err){note(err.message)}};
+$('content').onclick=async e=>{const b=e.target.closest('[data-do]');if(!b||!actions[b.dataset.do])return;try{await actions[b.dataset.do](b.dataset.id);if(!['settle','showstaffpassword','showownpassword','resetpassword','toggletest','announcementpermissions'].includes(b.dataset.do))await render()}catch(err){
+  note(err.message);
+  if (b.dataset.do === 'restore' && err.status === 409 && page === 'trash') await render();
+}};
 $('content').addEventListener('change', event => {
   if (isPublicationControl(event.target.id)) publicationDraft = readPublicationControls();
   const key = event.target.dataset.notOursFilter;
   if (page !== 'trash' || !Object.hasOwn(notOursFilters, key)) return;
   notOursFilters[key] = event.target.value;
-  $('content').innerHTML = trash();
+  resetRecovery();
 });
 document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>{page=b.dataset.page;render()});
 $('confirm-settlement').onclick=async e=>{e.preventDefault();$('settlement-dialog').close();const p=pendingPreview;pendingPreview=null;if(!p?.ok)return;try{await post('/api/settlements',{paymentId:p.selected.id})}catch(err){note(err.message)}render()};

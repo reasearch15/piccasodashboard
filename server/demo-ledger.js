@@ -494,15 +494,6 @@ class DemoLedger {
       WHERE id = ? AND status = 'deleted'`, 'This payment is no longer marked Not Ours.');
   }
 
-  listTrash() {
-    const explicit = this.explicitNotOurs();
-    return this.state().payments.filter(p => p.status === 'deleted').map(p => ({
-      id: p.id, method: p.method, name: p.name, amountCents: p.amountCents, receivedAt: p.receivedAt,
-      deletedAt: p.deletedAt, deletedById: p.deletedById, deletedBy: p.deletedBy, recipient: p.recipient,
-      legacyDeleted: !explicit.has(JSON.stringify([p.id, p.deletedAt])),
-    }));
-  }
-
   calculations() {
     const s = this.state();
     return Object.fromEntries(Core.METHODS.map(m => [m, Core.totals(s, m)]));

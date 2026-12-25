@@ -43,6 +43,7 @@ function createApp(config) {
   const frontend = loadFrontend(config.publicDir);
   const accounts = new Accounts(openAuthDb(config.dataDir), config);
   const ledger = new DemoLedger(openLedgerDb(config.dataDir, config.ledgerMode), { mode: config.ledgerMode, paymentStartMs: config.paymentStartMs, paymentStartRaw: config.paymentStartRaw });
+  const readRecovery = require('./recovery').recoveryReader(ledger.db);
   const relay = createRelay(config.atlasAnnouncements, ledger.db);
   const limiter = new LoginLimiter(config.loginLimits);
   const events = new EventHub(accounts);
@@ -136,7 +137,20 @@ function createApp(config) {
     { method: 'POST', path: '/api/payments/:id/delete', roles: ANY_USER, publish: ['payments'], handler: ({ params, user }) => { ledger.deletePayment(params.id, user); return { status: 204 }; } },
     // Payment review and restoration (admin only)
     { method: 'POST', path: '/api/payments/:id/restore', roles: ADMIN_ONLY, publish: ['payments'], handler: ({ params, user }) => { ledger.restorePayment(params.id, user); return { status: 204 }; } },
-    { method: 'GET', path: '/api/trash', roles: ADMIN_ONLY, handler: () => ({ body: { payments: ledger.listTrash() } }) },
+    { method: 'GET', path: '/api/trash', roles: ADMIN_ONLY, handler: ({ req }) => {
+      // The dashboard keeps private filters and cursors out of proxy request-line logs.
+      // Fail closed if an intermediary drops the header. Query-only API clients still work.
+      const url = new URL(req.url, 'http://localhost');
+      const encoded = req.headers['x-picasso-recovery'];
+      if (url.search === '?filters=header') {
+        const params = new URLSearchParams(encoded);
+        if (!encoded || encoded.length > 6144 || encoded.includes(',') || !params.has('q'))
+          throw new HttpError(400, 'Missing or invalid recovery filters.');
+        return { body: readRecovery(params) };
+      }
+      if (encoded !== undefined) throw new HttpError(400, 'Ambiguous recovery filters.');
+      return { body: readRecovery(url.searchParams) };
+    } },
 
     { method: 'GET', path: '/api/cashout-games', roles: ANY_USER, handler: () => ({ body: { version: gameCatalog.version, games: gameCatalog.games.filter(game => game.active) } }) },
     { method: 'GET', path: '/api/cashout-announcements', roles: ADMIN_ONLY, handler: async ({ req }) => {
