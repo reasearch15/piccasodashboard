@@ -1,5 +1,6 @@
 'use strict';
 const { createRelay, requestAtlas } = require('./cashout-announcement-relay');
+const { authorizedRanking, rankGames } = require('./top-games');
 const gameCatalog = require('./game-catalog');
 const http = require('node:http');
 const crypto = require('node:crypto');
@@ -155,6 +156,9 @@ function createApp(config) {
     { method: 'GET', path: '/api/cashout-games', roles: ANY_USER, handler: () => ({ body: { version: gameCatalog.version, games: gameCatalog.games.filter(game => game.active) } }) },
     { method: 'GET', path: '/api/cashout-announcements', roles: ADMIN_ONLY, handler: async ({ req }) => {
       const cursor = new URL(req.url, 'http://localhost').searchParams.get('cursor');
+      if (new URL(req.url, 'http://localhost').searchParams.get('section') === 'top-games') {
+        return { body: await requestAtlas(config.atlasAnnouncements, '/top-games' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '')) };
+      }
       const path = cursor ? '/?cursor=' + encodeURIComponent(cursor) : '/';
       return { body: config.atlasAnnouncements ? await requestAtlas(config.atlasAnnouncements, path) : { unavailable: true, announcements: [] } };
     } },
@@ -162,7 +166,9 @@ function createApp(config) {
       body: await requestAtlas(config.atlasAnnouncements, '/permissions')
     }) },
     { method: 'POST', path: '/api/cashout-announcements/preview', roles: ADMIN_ONLY, handler: async ({ body }) => ({
-      body: await requestAtlas(config.atlasAnnouncements, '/preview', announcementFields(body))
+      body: body?.section === 'top-games'
+        ? await requestAtlas(config.atlasAnnouncements, '/top-games/preview', { maxHours: body.maxHours })
+        : await requestAtlas(config.atlasAnnouncements, '/preview', announcementFields(body))
     }) },
     { method: 'POST', path: '/api/cashout-announcements', roles: ADMIN_ONLY, handler: async ({ body, user }) => {
       if (body.completed !== true) throw new HttpError(400, 'Confirm that the payment was completed.');
@@ -175,6 +181,12 @@ function createApp(config) {
       }) };
     } },
     { method: 'POST', path: '/api/cashout-announcements/settings', roles: ADMIN_ONLY, handler: async ({ body, user }) => {
+      if (body?.section === 'top-games') {
+        const { enabled, intervalHours, maxHours } = body;
+        return { body: await requestAtlas(config.atlasAnnouncements, '/top-games/settings', {
+          enabled, intervalHours, maxHours, actor: 'picasso:' + user.id
+        }) };
+      }
       if (typeof body?.automatic !== 'boolean' || typeof body?.manual !== 'boolean') {
         throw new HttpError(400, 'Choose both automatic and manual publication settings.');
       }
@@ -183,7 +195,11 @@ function createApp(config) {
       }) };
     } },
     { method: 'POST', path: '/api/cashout-announcements/:id/actions', roles: ADMIN_ONLY, handler: async ({ body, user, params }) => ({
-      body: await requestAtlas(config.atlasAnnouncements, '/' + encodeURIComponent(params.id) + '/actions', {
+      body: body?.section === 'top-games'
+        ? await requestAtlas(config.atlasAnnouncements, '/top-games/reconcile', {
+          id: params.id, messageId: body.messageId, actor: 'picasso:' + user.id
+        })
+        : await requestAtlas(config.atlasAnnouncements, '/' + encodeURIComponent(params.id) + '/actions', {
         command: body.command, reason: body.reason, payoutKey: body.payoutKey, verificationReference: body.verificationReference,
         messageId: body.messageId, correction: body.correction && announcementFields(body.correction), actor: 'picasso:' + user.id
       })
@@ -466,6 +482,16 @@ function createApp(config) {
       } catch {
         return send(res, 503, { ok: false });
       }
+    }
+    if (pathname === '/internal/top-games') {
+      if (req.method !== 'GET' || config.ledgerMode !== 'production' || !authorizedRanking(req, config.atlasAnnouncements?.token)) {
+        return send(res, 404, { error: 'Not found.' });
+      }
+      const params = new URL(req.url, 'http://localhost').searchParams;
+      const at = Number(params.get('at')), hours = Number(params.get('hours')), now = Date.now();
+      if (!Number.isSafeInteger(at) || at > now || at < now - 86400000 ||
+          !Number.isInteger(hours) || hours < 3 || hours > 72 || hours % 3) return send(res, 400, { error: 'Invalid window.' });
+      return send(res, 200, rankGames(ledger.db, at, hours));
     }
     if (pathname === '/internal/announcement-relay-health') {
       if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||

@@ -223,6 +223,44 @@ function announcementPreview() {
     }
   }, 220);
 }
+let topCursor, topPreview, topDraft, topSaving = false;
+const topStamp = value => value ? new Date(value).toLocaleString('en-US', {
+  timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
+}) : '—';
+function readTopControls() {
+  return { section: 'top-games', enabled: $('top-enabled').checked,
+    intervalHours: Number($('top-interval').value), maxHours: Number($('top-limit').value) };
+}
+function topPanel() {
+  const info = view.top;
+  if (!Array.isArray(info?.rows)) return '<div class="panel small">Top 3 Games settings unavailable.</div>';
+  const draft = topDraft || info;
+  const options = (step, selected) => Array.from({ length: 24 }, (_, i) => {
+    const h = step * (i + 1);
+    return `<option value="${h}" ${selected === h ? 'selected' : ''}>${h} ${h === 1 ? 'hour' : 'hours'}</option>`;
+  }).join('');
+  const rows = info.rows.map(row => {
+    const names = row.snapshot?.games.map(g => safe(g.name)).join(' · ');
+    return `<div class="top-row"><span>${topStamp(row.scheduledAt)}</span><span class="pill">${safe(row.status)}</span>
+      <span>${names || safe(row.errorCode?.replaceAll('_',' ').toLowerCase()) || '—'}</span>
+      <span>${row.snapshot ? row.snapshot.hours + 'h' : row.status === 'skipped' ? row.maxHours + 'h' : ''}</span>
+      ${row.status === 'unknown' ? '<button class="btn light" data-do="topreconcile" data-id="' + safe(row.id) + '">Reconcile</button>' : ''}
+      ${names && row.errorCode ? '<span class="small">' + safe(row.errorCode.replaceAll('_',' ').toLowerCase()) + '</span>' : ''}</div>`;
+  }).join('');
+  return `<section class="panel top-games">
+    <div class="top-line"><h2>Top 3 Games by Cash-out Activity</h2><span class="pill">${info.enabled ? 'Enabled' : 'Disabled'}</span></div>
+    <div class="top-line"><label class="announcement-check"><input type="checkbox" id="top-enabled" ${draft.enabled ? 'checked' : ''}> Automatic publishing</label>
+      <label>Interval <select id="top-interval">${options(1,draft.intervalHours)}</select></label>
+      <label>Maximum lookback <select id="top-limit">${options(3,draft.maxHours)}</select></label>
+      <button class="btn light" data-do="toppreview">Preview</button>
+      <button class="btn" data-do="topsave" ${topSaving ? 'disabled' : ''}>Save settings</button></div>
+    <div class="small top-line"><span>Last published · ${topStamp(info.lastPublished)}</span><span>Next evaluation · ${topStamp(info.nextRun)}</span></div>
+    <div id="top-preview" aria-live="polite" class="announcement-preview" ${topPreview ? '' : 'hidden'}></div>
+    <details id="top-history" ${$('top-history')?.open ? 'open' : ''}><summary>Publication history</summary>
+    ${rows || '<p class="small">No evaluations yet.</p>'}
+    ${topCursor ? '<button class="btn light" data-do="topnewest">Newest</button>' : ''}
+    ${info.nextCursor ? '<button class="btn light" data-do="topolder">Older</button>' : ''}</details></section>`;
+}
 function announcements() {
   if (view.announcementLoadError) return '<div class="panel empty">' + safe(view.announcementLoadError) + '</div>';
   const settings = publicationDraft ?? view.settings;
@@ -240,7 +278,7 @@ function announcements() {
       <details><summary>Details</summary><div class="small">Created ${stamp(row.createdAt)} · Published ${stamp(row.publishedAt)} · Telegram ID ${safe(row.telegramMessageId || '—')}</div></details></div>
       <span class="pill">${safe(row.status)}</span>${buttons}</div>`;
   }).join('');
-  return `<div class="announcements-layout"><div class="panel form"><h2>Send Cash-Out Announcement</h2>
+  return `<div class="announcements-layout">${topPanel()}<div class="panel form"><h2>Send Cash-Out Announcement</h2>
     <div class="field"><label for="announcement-game">Game Name</label><select id="announcement-game"><option value="">Select Game</option>${options}</select></div>
     <div class="field"><label for="announcement-amount">Cash-out amount in USD</label><input id="announcement-amount" inputmode="decimal"></div>
     <pre id="announcement-preview" class="announcement-preview" aria-live="polite">Select a game and enter an amount to preview.</pre>
@@ -254,7 +292,7 @@ function announcements() {
     <div class="panel announcement-history"><h2>Announcement History</h2>${rows || '<div class="empty">No announcements</div>'}${announcementCursor ? '<button class="btn light" data-do="announcementnewest">Newest</button>' : ''}
     ${view.nextCursor ? '<button class="btn light" data-do="announcementolder">Older</button>' : ''}</div></div>`;
 }
-const views={announcements,payments,cashout,calculations,settlements,staff,trash,attention},loaders={announcements:async()=>{try{const [history,catalog]=await Promise.all([api(announcementPath+(announcementCursor?'?cursor='+encodeURIComponent(announcementCursor):'')),api('/api/cashout-games')]);return {...history,games:catalog.games}}catch(error){return {announcementLoadError:error.message}}},payments:()=>api('/api/payments'),cashout:async()=>{const [requests,catalog]=await Promise.all([api('/api/cashouts'),api('/api/cashout-games')]);return {...requests,games:catalog.games}},calculations:()=>api('/api/calculations'),settlements:()=>api('/api/settlements'),staff:()=>api('/api/staff'),attention:()=>api('/api/attention')},titles={announcements:'Cash-Out Announcements',payments:'Payments',cashout:'Cash Out',calculations:'Calculations',settlements:'Settlement History',staff:'Staff Management',trash:'Not Ours',attention:'Admin Attention'};
+const views={announcements,payments,cashout,calculations,settlements,staff,trash,attention},loaders={announcements:async()=>{try{const [history,catalog,top]=await Promise.all([api(announcementPath+(announcementCursor?'?cursor='+encodeURIComponent(announcementCursor):'')),api('/api/cashout-games'),api(announcementPath+'?section=top-games'+(topCursor?'&cursor='+encodeURIComponent(topCursor):'')).catch(()=>null)]);return {...history,top,games:catalog.games}}catch(error){return {announcementLoadError:error.message}}},payments:()=>api('/api/payments'),cashout:async()=>{const [requests,catalog]=await Promise.all([api('/api/cashouts'),api('/api/cashout-games')]);return {...requests,games:catalog.games}},calculations:()=>api('/api/calculations'),settlements:()=>api('/api/settlements'),staff:()=>api('/api/staff'),attention:()=>api('/api/attention')},titles={announcements:'Cash-Out Announcements',payments:'Payments',cashout:'Cash Out',calculations:'Calculations',settlements:'Settlement History',staff:'Staff Management',trash:'Not Ours',attention:'Admin Attention'};
 async function render(){if(restricted(page)&&!admin())page='payments';const current=page,generation=++renderGeneration;document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x.dataset.page===current));$('heading').textContent=titles[current];
   if (current==='trash') return renderRecovery(generation);
   clearTimeout(searchTimer);
@@ -262,15 +300,16 @@ async function render(){if(restricted(page)&&!admin())page='payments';const curr
   recoveryRequest?.abort();
   let data;try{data=await loaders[current]()}catch(e){return note(e.message)}if(current!==page||generation!==renderGeneration)return;view=data;
   // Live refreshes must not wipe what someone is typing.
-  const kept=[...$('content').querySelectorAll('input[id],select[id]')].filter(x=>!isPublicationControl(x.id)).map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]),focused=document.activeElement?.id;
+  const kept=[...$('content').querySelectorAll('input[id],select[id]')].filter(x=>!isPublicationControl(x.id)&&!x.id.startsWith('top-')).map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]),focused=document.activeElement?.id;
   $('content').innerHTML=views[current]();
-  kept.forEach(([id,v])=>{const x=$(id);if(x){if(x.type==='checkbox')x.checked=v;else x.value=v}});if($('show-staff-password'))actions.showstaffpassword();if($('show-own-password'))actions.showownpassword();if(focused&&$(focused))$(focused).focus();if(current==='announcements')announcementPreview();scheduleAnnouncementRefresh()}
+  kept.forEach(([id,v])=>{const x=$(id);if(x){if(x.type==='checkbox')x.checked=v;else x.value=v}});if($('show-staff-password'))actions.showstaffpassword();if($('show-own-password'))actions.showownpassword();if(focused&&$(focused))$(focused).focus();if(current==='announcements'){announcementPreview();if(topPreview && $('top-preview'))showAnnouncementPreview($('top-preview'),topPreview)}scheduleAnnouncementRefresh()}
 
 function scheduleAnnouncementRefresh() {
   clearTimeout(announcementRefreshTimer);
   announcementRefreshTimer = undefined;
   const waiting = page === 'announcements' && !view.announcementLoadError && Array.isArray(view.announcements) &&
-    view.announcements.some(row => row.status === 'pending' || row.status === 'dispatching');
+    (view.announcements.some(row => row.status === 'pending' || row.status === 'dispatching') ||
+      view.top?.rows?.some(row => ['queued','sending'].includes(row.status)));
   if (!waiting) return;
   announcementRefreshTimer = setTimeout(() => {
     if (page === 'announcements') void render();
@@ -305,6 +344,34 @@ const actions={
       const currentButton = $('send-announcement');
       if (currentButton) currentButton.disabled = false;
     }
+  },
+  topolder() { topCursor = view.top.nextCursor; },
+  topnewest() { topCursor = undefined; },
+  async toppreview() {
+    const { maxHours } = readTopControls();
+    const result = await post(announcementPath + '/preview', { section: 'top-games', maxHours });
+    if (!$('top-limit') || readTopControls().maxHours !== maxHours) return;
+    topPreview = result.html || 'Fewer than three qualifying games in the last ' + maxHours + ' hours. This slot would be skipped.';
+    $('top-preview').hidden = false;
+    showAnnouncementPreview($('top-preview'), topPreview);
+  },
+  async topsave() {
+    if (topSaving) return;
+    const settings = readTopControls();
+    topSaving = true;
+    try {
+      await post(announcementPath + '/settings', settings);
+      if (JSON.stringify(topDraft) === JSON.stringify(settings)) topDraft = undefined;
+      note('Top 3 Games settings saved.');
+    } finally { topSaving = false; }
+  },
+  async topreconcile(id) {
+    const answer = prompt('Check the channel first. Enter the Telegram message ID, or ABSENT if you confirmed no post was delivered.');
+    if (answer === null) return;
+    if (answer !== 'ABSENT' && !/^[1-9]\d{0,18}$/.test(answer)) return note('Enter a valid message ID or ABSENT.');
+    await post(announcementPath + '/' + encodeURIComponent(id) + '/actions', {
+      section: 'top-games', messageId: answer === 'ABSENT' ? null : answer
+    });
   },
   announcementnewest() { announcementCursor = undefined; },
   announcementolder() { announcementCursor = view.nextCursor; },
@@ -385,11 +452,15 @@ const actions={
 };
 
 $('content').addEventListener('input', event => { if (['announcement-game','announcement-amount'].includes(event.target.id)) announcementPreview(); });
-$('content').onclick=async e=>{const b=e.target.closest('[data-do]');if(!b||!actions[b.dataset.do])return;try{await actions[b.dataset.do](b.dataset.id);if(!['settle','showstaffpassword','showownpassword','resetpassword','toggletest','announcementpermissions'].includes(b.dataset.do))await render()}catch(err){
+$('content').onclick=async e=>{const b=e.target.closest('[data-do]');if(!b||!actions[b.dataset.do])return;try{await actions[b.dataset.do](b.dataset.id);if(!['settle','showstaffpassword','showownpassword','resetpassword','toggletest','announcementpermissions','toppreview'].includes(b.dataset.do))await render()}catch(err){
   note(err.message);
   if (b.dataset.do === 'restore' && err.status === 409 && page === 'trash') await render();
 }};
 $('content').addEventListener('change', event => {
+  if (event.target.id.startsWith('top-')) {
+    topDraft = readTopControls();
+    if (event.target.id === 'top-limit') { topPreview = undefined; $('top-preview').hidden = true; }
+  }
   if (isPublicationControl(event.target.id)) publicationDraft = readPublicationControls();
   const key = event.target.dataset.notOursFilter;
   if (page !== 'trash' || !Object.hasOwn(notOursFilters, key)) return;

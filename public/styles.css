@@ -16,10 +16,20 @@
 .announcements-layout .form { max-width: none; }
 .announcements-layout .announcement-check { display: flex; gap: 8px; align-items: baseline; }
 .announcements-layout .announcement-check input { width: auto; flex: none; }
+.announcements-layout > :first-child { grid-column: 1 / -1; }
+.top-games .top-line, .top-row { display:flex; align-items:center; flex-wrap:wrap; gap:10px 18px; }
+.top-games .top-line + .top-line { margin-top:14px; }
+.top-games .top-line h2 { margin:0; }
+.top-games select { width:auto; margin-left:4px; }
+.top-games details { margin-top:14px; border-top:1px solid #dde4eb; padding-top:12px; }
+.top-games summary { cursor:pointer; font-weight:600; }
+.top-games .announcement-preview { margin-top:14px; line-height:1.4; }
+.top-row { border-bottom:1px solid #e5ebf1; padding:9px 0; font-size:14px; }
+.top-games details > button { margin-top:10px; }
 .announcement-history .details { overflow-wrap: anywhere; }
 @media (min-width: 1100px) {
   .announcements-layout { grid-template-columns: minmax(0, 500px) minmax(0, 1fr); align-items: start; }
-  .announcement-history { grid-column: 2; grid-row: 1 / span 2; }
+  .announcement-history { grid-column: 2; grid-row: 2 / span 2; }
 }
 
 .recovery-search, #recovery-status, .recovery-nav {
