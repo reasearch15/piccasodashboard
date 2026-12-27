@@ -44,6 +44,12 @@ test('ranking requires direct authenticated loopback and is read-only, admin pro
   const headers = { Authorization: 'Bearer ' + createHmac('sha256', token).update('picasso:top-games:v1').digest('hex') };
   const url = srv.base + '/internal/top-games?at=' + at + '&hours=';
   const before = db.prepare('select total_changes() n').get().n;
+  const catalog = srv.base + '/internal/top-games?view=catalog';
+  assert.equal((await fetch(catalog)).status, 404);
+  assert.equal((await fetch(catalog, { headers: { ...headers, Forwarded: 'for=localhost' } })).status, 404);
+  assert.deepEqual(await (await fetch(catalog, { headers })).json(), {
+    games: require('../server/game-catalog').games.filter(g => g.active).map(({ id, name }) => ({ id, name }))
+  });
   for (const h of [{}, { Authorization: 'Bearer ' + token }, { ...headers, 'X-Forwarded-For': '127.0.0.1' },
     { ...headers, Forwarded: 'for=localhost' }, { ...headers, 'X-Real-IP': '127.0.0.1' }])
     assert.equal((await fetch(url + 72, { headers: h })).status, 404);

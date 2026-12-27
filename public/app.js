@@ -248,7 +248,7 @@ function topPanel() {
       ${names && row.errorCode ? '<span class="small">' + safe(row.errorCode.replaceAll('_',' ').toLowerCase()) + '</span>' : ''}</div>`;
   }).join('');
   return `<section class="panel top-games">
-    <div class="top-line"><h2>Top 3 Games by Cash-out Activity</h2><span class="pill">${info.enabled ? 'Enabled' : 'Disabled'}</span></div>
+    <div class="top-line"><h2>Top 3 Games by Cash-out Announcement Activity</h2><span class="pill">${info.enabled ? 'Enabled' : 'Disabled'}</span></div>
     <div class="top-line"><label class="announcement-check"><input type="checkbox" id="top-enabled" ${draft.enabled ? 'checked' : ''}> Automatic publishing</label>
       <label>Interval <select id="top-interval">${options(1,draft.intervalHours)}</select></label>
       <label>Maximum lookback <select id="top-limit">${options(3,draft.maxHours)}</select></label>
@@ -351,7 +351,7 @@ const actions={
     const { maxHours } = readTopControls();
     const result = await post(announcementPath + '/preview', { section: 'top-games', maxHours });
     if (!$('top-limit') || readTopControls().maxHours !== maxHours) return;
-    topPreview = result.html || 'Fewer than three qualifying games in the last ' + maxHours + ' hours. This slot would be skipped.';
+    topPreview = result.html || 'Published cash-out announcements covered fewer than three qualifying games in the last ' + maxHours + ' hours. This slot would be skipped.';
     $('top-preview').hidden = false;
     showAnnouncementPreview($('top-preview'), topPreview);
   },

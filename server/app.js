@@ -488,6 +488,11 @@ function createApp(config) {
         return send(res, 404, { error: 'Not found.' });
       }
       const params = new URL(req.url, 'http://localhost').searchParams;
+      // Atlas ranks published announcements. Keep the old request shape for staged upgrades.
+      if (params.get('view') === 'catalog') {
+        const games = gameCatalog.games.filter(g => g.active).map(({ id, name }) => ({ id, name }));
+        return send(res, 200, { games });
+      }
       const at = Number(params.get('at')), hours = Number(params.get('hours')), now = Date.now();
       if (!Number.isSafeInteger(at) || at > now || at < now - 86400000 ||
           !Number.isInteger(hours) || hours < 3 || hours > 72 || hours % 3) return send(res, 400, { error: 'Invalid window.' });

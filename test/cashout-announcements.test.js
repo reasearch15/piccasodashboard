@@ -90,11 +90,14 @@ test('admin previews and sends YOLO directly with confirmed completion and a ser
     payload: { gameId: 'yolo', gameName: 'YOLO', amountCents: 4250 },
   }]);
   const submitPath = '/api/cashout-announcements';
+  const ledgerChanges = () => srv.ledger.db.prepare('SELECT total_changes() AS n').get().n;
+  const before = ledgerChanges();
   const submission = { gameId: 'yolo', amount: '42.50', eventId: crypto.randomUUID() };
   assert.equal((await admin.post(submitPath, submission)).status, 400);
   assert.equal((await admin.post(submitPath, { ...submission, completed: true }, { csrf: false })).status, 403);
   const submitted = await admin.post(submitPath, { ...submission, completed: true, actor: 'spoofed' });
   assert.equal(submitted.json.status, 'pending');
+  assert.equal(ledgerChanges(), before, 'a manual announcement must never write to the ledger');
   assert.equal(calls[1].path, '/internal/v1/picasso-announcements/events');
   assert.equal(Object.hasOwn(calls[1].payload, 'reference'), false);
   assert.equal(calls[1].payload.eventId, submission.eventId);
