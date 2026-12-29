@@ -11,7 +11,7 @@ if (!accounts.db.prepare("SELECT 1 FROM users WHERE role = 'admin'").get()) {
 
 server.listen(config.port, config.host, () => {
   const { address, port } = server.address();
-  console.log(`Picasso Dashboard (DEMO ledger) listening on http://${address}:${port}`);
+  console.log(`Picasso Dashboard (${config.ledgerMode} ledger) listening on http://${address}:${port}`);
   console.log(telegram ? `Telegram bridge: ${config.telegram.mode} via ${config.telegram.apiBase}` : 'Telegram bridge: off');
   telegram?.start().catch(e => {
     console.error(`Telegram bridge failed to start: ${e.message}`);
