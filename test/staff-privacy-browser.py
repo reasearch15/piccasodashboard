@@ -29,15 +29,22 @@ script = """
     if(o.name==='Taylor Demo')await admin.post('/api/cashouts/'+o.id+'/receipt-reject');
   }
   console.log(JSON.stringify([srv.base,password]));
-  process.stdin.once('data',async()=>{await srv.close();process.exit(0)});
+  process.stdin.once('data',async()=>{
+    const {n}=srv.ledger.db.prepare(`
+      SELECT count(*) n FROM cashout_announcement_events e JOIN demo_cashouts c ON c.id=e.cashout_id
+      WHERE c.completed_by='review.staff' AND c.game_id='juwa' AND e.state='pending'
+    `).get();
+    await srv.close();
+    process.exit(n===1?0:1);
+  });
 })()
 """
-proc=subprocess.Popen(['node','-e',script],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,cwd=root)
-try:
-    url,password=json.loads(proc.stdout.readline())
-    with sync_playwright() as p:
-        browser=p.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
-        for device,w,h in [('desktop',1280,860),('mobile',390,844)]:
+for device,w,h in [('desktop',1280,860),('mobile',390,844)]:
+    proc=subprocess.Popen(['node','-e',script],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,cwd=root)
+    try:
+        url,password=json.loads(proc.stdout.readline())
+        with sync_playwright() as p:
+            browser=p.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
             page=browser.new_page(viewport={'width':w,'height':h},is_mobile=device=='mobile',has_touch=device=='mobile')
             page.route('**/*',lambda r:r.continue_() if r.request.url.startswith(url+'/') else r.abort())
             page.set_default_timeout(7000)
@@ -62,7 +69,46 @@ try:
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 page.screenshot(path=output/(view+'-'+device+'.png'),full_page=True,animations='disabled')
                 print('PASS',device,view)
+            dialogs, requests = [], []
+            def dismiss(dialog):
+                dialogs.append(dialog.type)
+                dialog.dismiss()
+            page.on('dialog',dismiss)
+            page.route(url+'/api/cashouts/*/receipt-accept',lambda route:requests.append(route))
+            accept=page.locator('[data-do=acceptreceipt]')
+            game=page.locator('.receipt select')
+            notice=page.locator('#notice')
+            accept.click()
+            notice.get_by_text('Select a game before accepting.').wait_for()
+            assert not requests
+            game.select_option('juwa')
+            for attempt in (1,2):
+                with page.expect_request('**/receipt-accept'):
+                    accept.click()
+                assert accept.is_disabled() and game.is_disabled()
+                assert page.locator('[data-do=rejectreceipt]').is_disabled()
+                assert len(requests)==attempt and not dialogs
+                request=requests[-1]
+                assert request.request.post_data_json=={'gameId':'juwa'}
+                if attempt==1:
+                    request.fulfill(status=503,json={'error':'Temporary error'})
+                    notice.get_by_text('Temporary error').wait_for()
+                    assert accept.is_enabled() and game.input_value()=='juwa'
+                else:
+                    # Rebuild the row while its POST is still outstanding.
+                    old=accept.element_handle()
+                    page.click('[data-page="cashout"]')
+                    old.wait_for_element_state('hidden')
+                    assert accept.is_disabled()
+                    accept.evaluate('button=>button.click()')
+                    request.continue_()
+                    notice.get_by_text('Cash-out accepted. Announcement queued.').wait_for()
+                    page.get_by_text('Juwa · Accepted by review.staff',exact=False).wait_for()
+                    assert not dialogs and len(requests)==2
+                    assert accept.count()==0
+            print('PASS',device,'required game, error recovery, duplicate clicks, refresh, direct acceptance')
             page.close()
-        browser.close()
-finally:
-    proc.communicate('stop',timeout=10)
+            browser.close()
+    finally:
+        proc.communicate('stop',timeout=10)
+    assert proc.returncode==0, 'Expected exactly one queued announcement for staff acceptance'

@@ -46,6 +46,14 @@ function correctionButton(kind,item){
   if(!admin() || !session.gmailLive || item.isTest || item.adjustment || item.corrected) return '';
   return `<button class="btn light duplicate-review" data-do="correctduplicate" data-id="${kind}-${safe(item.id)}">Review duplicate</button>`;
 }
+const acceptingReceipts=new Set();
+function updateReceiptControls(id){
+  const busy=acceptingReceipts.has(id);
+  const row=$('receipt-'+id)?.closest('.receipt');
+  if(!row)return;
+  row.querySelectorAll('button,select').forEach(control=>{control.disabled=busy;});
+  row.querySelector('[data-do="acceptreceipt"]').textContent=busy?'Accepting…':'Accept';
+}
 function receiptRow(o){
   const id=safe(o.id),pending=o.status==='pending',done=o.status==='done';
   const actions=pending ? `<select id="receipt-${id}" aria-label="Game for ${safe(o.name)}" required>
@@ -555,6 +563,7 @@ async function render(){stopActivity?.();stopActivity=null;if(restricted(page)&&
   const kept=[...$('content').querySelectorAll('input[id],select[id]')].filter(x=>!x.id.startsWith('gm-')&&!isPublicationControl(x.id)&&!x.id.startsWith('top-')).map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]),focused=document.activeElement?.id;
   $('content').innerHTML=views[current]();
   if(current==='gmail') bindActivity();
+  if(current==='cashout') acceptingReceipts.forEach(updateReceiptControls);
   kept.forEach(([id,v])=>{const x=$(id);if(x){if(x.type==='checkbox')x.checked=v;else x.value=v}});if($('show-staff-password'))actions.showstaffpassword();if($('show-own-password'))actions.showownpassword();if(focused&&$(focused))$(focused).focus();if(current==='announcements'){announcementPreview();if(topPreview && $('top-preview'))showAnnouncementPreview($('top-preview'),topPreview)}scheduleAnnouncementRefresh()}
 
 function scheduleAnnouncementRefresh() {
@@ -577,11 +586,23 @@ function connectLive(){const es=new EventSource('/api/events');let t;es.addEvent
 const post=(path,body)=>api(path,{method:'POST',body});
 const actions={...gmailActions,
   async acceptreceipt(id){
+    if(acceptingReceipts.has(id))return;
     const game=$('receipt-'+id);
-    if(!game.value){game.reportValidity();return;}
+    if(!game.value){game.focus();note('Select a game before accepting.');return;}
     const gameId=game.value;
-    if(confirm('Accept this already sent payment for '+game.selectedOptions[0].text+'? This records completion and may publish an announcement.'))
+    acceptingReceipts.add(id);
+    try{
+      updateReceiptControls(id);
       await post('/api/cashouts/'+id+'/receipt-accept',{gameId});
+      note('Cash-out accepted. Announcement queued.');
+      if(page==='cashout')await render();
+    }catch(err){
+      if(err.status===409 && page==='cashout')await render();
+      throw err;
+    }finally{
+      acceptingReceipts.delete(id);
+      updateReceiptControls(id);
+    }
   },
   async rejectreceipt(id){if(confirm('Mark this receipt Not Ours?')) await post('/api/cashouts/'+id+'/receipt-reject');},
   async restorereceipt(id){if(confirm('Restore this receipt for staff review?')) await post('/api/cashouts/'+id+'/receipt-restore');},
@@ -725,7 +746,7 @@ const actions={...gmailActions,
 };
 
 $('content').addEventListener('input', event => { if (['announcement-game','announcement-amount'].includes(event.target.id)) announcementPreview(); });
-$('content').onclick=async e=>{const b=e.target.closest('[data-do]');if(!b||!actions[b.dataset.do])return;try{await actions[b.dataset.do](b.dataset.id);if(!['gmvalidate','settle','showstaffpassword','showownpassword','resetpassword','toggletest','announcementpermissions','toppreview'].includes(b.dataset.do))await render()}catch(err){
+$('content').onclick=async e=>{const b=e.target.closest('[data-do]');if(!b||!actions[b.dataset.do])return;try{await actions[b.dataset.do](b.dataset.id);if(!['acceptreceipt','gmvalidate','settle','showstaffpassword','showownpassword','resetpassword','toggletest','announcementpermissions','toppreview'].includes(b.dataset.do))await render()}catch(err){
   note(err.message);
   if (b.dataset.do === 'restore' && err.status === 409 && page === 'trash') await render();
 }};
