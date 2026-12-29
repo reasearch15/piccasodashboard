@@ -169,7 +169,7 @@ describe('Ledger migration v6 (table rebuild for TEST cash-outs)', () => {
       assert.deepEqual(after.map(({ is_test, ...r }) => r), before.map(r => ({ ...r, game_id: null, game_name: null, gmail_account_id: null, gmail_message_id: null, gmail_nickname: null, gmail_auth: null })), 'historical columns remain unchanged and game and Gmail attribution stay empty');
       assert.ok(after.every(r => r.is_test === 0));
       const idx = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'demo_cashouts' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(r => r.name);
-      assert.deepEqual(idx, ['demo_cashouts_callback', 'demo_cashouts_request_no']);
+      assert.deepEqual(idx, ['demo_cashouts_callback', 'demo_cashouts_request_no', 'gmail_out_identity']);
       assert.equal(db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name = 'demo_cashouts_v6'").get().n, 0);
       const l2 = new DemoLedger(db, { mode: 'production', paymentStartMs: Date.parse(START), paymentStartRaw: START });
       const t = l2.calculations();
