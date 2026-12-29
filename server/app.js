@@ -102,6 +102,7 @@ function createApp(config) {
         accounts.audit(null, 'login_failed', known ? { id: known.id, username: known.username } : null);
         throw new HttpError(401, GENERIC_LOGIN_ERROR);
       }
+      if (config.staffMaintenance && user.role!==ADMIN) throw new HttpError(503,'Staff access is paused for maintenance.');
       limiter.recordSuccess(ip, username);
       // Session fixation defence: whatever session the browser presented is
       // discarded and a brand-new identifier is issued.
@@ -116,7 +117,7 @@ function createApp(config) {
       return { status: 204, headers: { 'Set-Cookie': sessionCookie(req, '', 0) } };
     } },
     { method: 'GET', path: '/api/session', roles: ANY_USER, handler: ({ user, session }) =>
-      ({ body: { user: publicUser(user), csrfToken: session.csrfToken, dataMode: config.ledgerMode, cashoutCompletion: tg.enabled || config.ledgerMode === 'production' ? 'telegram' : 'dashboard' } }) },
+      ({ body: { user: publicUser(user), csrfToken: session.csrfToken, dataMode: config.ledgerMode, ...(config.gmail.production && {gmailLive:true}), cashoutCompletion: tg.enabled || config.ledgerMode === 'production' ? 'telegram' : 'dashboard' } }) },
     // Live updates (SSE). Signals only; data is reloaded through role-checked APIs.
     { method: 'GET', path: '/api/events', roles: ANY_USER, stream: true, handler: ({ req, res }) => events.open(req, res, readCookie(req)) },
     { method: 'POST', path: '/api/account/password', roles: ADMIN_ONLY, handler: async ({ req, user, body }) => {
@@ -371,6 +372,9 @@ function createApp(config) {
     } });
   }
 
+  const cashin = require('./gmail/cashin').projector(accounts.db, ledger, events, config.gmailCashin);
+  const live=config.gmail.production ? require('./gmail/live').install(accounts.db,ledger,events,routes,ANY_USER,ADMIN_ONLY) : null;
+  routes.push(...require('./gmail/admin').routes(accounts, config, ADMIN_ONLY, cashin));
   for (const r of routes) {
     if (!r.public && !(Array.isArray(r.roles) && r.roles.length)) throw new Error(`Route ${r.method} ${r.path} declares no roles.`);
     r.regex = new RegExp('^' + r.path.replace(/:(\w+)/g, '(?<$1>[A-Za-z0-9_-]{1,64})') + '$');
@@ -446,6 +450,7 @@ function createApp(config) {
     const auth = accounts.resolveSession(readCookie(req));
     if (!route.public) {
       if (!auth) throw new HttpError(401, 'Authentication required.');
+      if (config.staffMaintenance && auth.user.role!==ADMIN && pathname!=='/api/auth/logout') throw new HttpError(503,'Staff access is paused for maintenance.');
       if (!route.roles.includes(auth.user.role)) throw new HttpError(403, 'You do not have permission to do that.');
       if (mutating && !csrfOk(req, auth.session)) throw new HttpError(403, 'Invalid or missing CSRF token. Refresh the page and try again.');
     }
@@ -469,7 +474,10 @@ function createApp(config) {
 
   function handlePage(req, res, pathname) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed.' });
-    const signedIn = () => Boolean(accounts.resolveSession(readCookie(req)));
+    const signedIn = () => {
+      const auth=accounts.resolveSession(readCookie(req));
+      return !!auth && (!config.staffMaintenance || auth.user.role===ADMIN);
+    };
     if (pathname === '/' || pathname === '/index.html') return signedIn() ? serveFrontend(res, frontend.pages.get('index.html'), 'text/html; charset=utf-8') : redirect(res, '/login');
     if (pathname === '/login') return signedIn() ? redirect(res, '/') : serveFrontend(res, frontend.pages.get('login.html'), 'text/html; charset=utf-8');
     // Health check for systemd/nginx/monitoring: no data, no auth, just liveness
@@ -530,7 +538,8 @@ function createApp(config) {
 
   const purge = setInterval(() => accounts.purgeExpiredSessions(), 15 * 60_000);
   purge.unref();
-  server.on('close', () => { clearInterval(purge); relay.stop(); });
+  server.on('listening', () => { cashin?.start(); live?.start(); });
+  server.on('close', () => { cashin?.stop(); live?.stop(); clearInterval(purge); relay.stop(); });
 
   const close = () => new Promise(resolve => {
     telegram?.stop();

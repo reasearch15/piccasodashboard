@@ -35,6 +35,79 @@ const AUTH_MIGRATIONS = [
      target_id TEXT,
      target_username TEXT
    );`,
+  // v2: isolated shadow intake. Keep migrations self-contained for deploy.sh.
+  `
+CREATE TABLE gmail_accounts (
+ id TEXT PRIMARY KEY, nickname TEXT NOT NULL, email TEXT UNIQUE COLLATE NOCASE, mailbox_key TEXT UNIQUE NOT NULL,
+ enabled INTEGER NOT NULL, cashin INTEGER NOT NULL, cashout INTEGER NOT NULL,
+ start_at INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1, removed_at INTEGER,
+ health TEXT NOT NULL DEFAULT 'connected', last_success INTEGER, last_error TEXT,
+ failures INTEGER NOT NULL DEFAULT 0, due INTEGER, lease TEXT, expires INTEGER,
+ validity TEXT, checkpoint INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX gmail_due ON gmail_accounts(enabled,due);
+CREATE TABLE gmail_credentials (
+ account_id TEXT PRIMARY KEY REFERENCES gmail_accounts(id),
+ nonce BLOB NOT NULL, tag BLOB NOT NULL, encrypted BLOB NOT NULL
+);
+CREATE TABLE gmail_messages (
+ account_id TEXT NOT NULL REFERENCES gmail_accounts(id),
+ message_id TEXT NOT NULL, folder TEXT NOT NULL, validity TEXT NOT NULL, uid INTEGER NOT NULL,
+ received_at INTEGER NOT NULL, detected_at INTEGER NOT NULL,
+ outcome TEXT NOT NULL, candidate TEXT,
+ PRIMARY KEY(account_id,message_id), UNIQUE(account_id,folder,validity,uid)
+);
+`,
+  // v3: shadow verification. No changes to Gmail accounts or ledger records.
+  `CREATE TABLE gmail_key_cache (
+     name TEXT PRIMARY KEY, record TEXT, fingerprint TEXT, state TEXT NOT NULL, expires INTEGER NOT NULL,
+     generation TEXT, lease TEXT, lease_until INTEGER, touched INTEGER NOT NULL
+   );
+   CREATE TABLE gmail_key_revocations (fingerprint TEXT PRIMARY KEY, revoked_at INTEGER NOT NULL);
+   CREATE TABLE gmail_key_health (
+     id INTEGER PRIMARY KEY CHECK(id=1), last_refresh INTEGER, last_recovery INTEGER,
+     discoveries INTEGER DEFAULT 0, failures INTEGER DEFAULT 0, last_failure TEXT,
+     window_start INTEGER DEFAULT 0, requests INTEGER DEFAULT 0
+   );
+   ALTER TABLE gmail_messages ADD COLUMN verification_reason TEXT;
+   CREATE TABLE gmail_quarantine (
+     account_id TEXT NOT NULL, message_id TEXT NOT NULL, reason TEXT NOT NULL,
+     nonce BLOB NOT NULL, tag BLOB NOT NULL, ciphertext BLOB NOT NULL,
+     cashin INTEGER NOT NULL, cashout INTEGER NOT NULL,
+     attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, expires INTEGER NOT NULL,
+     lease TEXT, lease_until INTEGER,
+     PRIMARY KEY(account_id,message_id),
+     FOREIGN KEY(account_id,message_id) REFERENCES gmail_messages(account_id,message_id)
+   );
+   CREATE INDEX gmail_quarantine_due ON gmail_quarantine(due);
+   CREATE INDEX gmail_verification_outcome ON gmail_messages(outcome);`,
+  // v4: virtual metadata projections, indexed for read-only activity pages.
+  `ALTER TABLE gmail_messages ADD COLUMN activity_class TEXT GENERATED ALWAYS AS (
+     CASE WHEN outcome='shadow' AND json_valid(candidate) THEN
+       CASE json_extract(candidate,'$.direction') WHEN 'cashin' THEN 'cashin' WHEN 'cashout' THEN 'cashout' ELSE 'unsupported' END
+       WHEN outcome='request' THEN 'request' WHEN outcome='quarantine' THEN 'quarantine'
+       WHEN outcome IN ('suspicious','oversize','malformed') THEN 'rejected' ELSE 'unsupported' END
+   ) VIRTUAL;
+   ALTER TABLE gmail_messages ADD COLUMN activity_customer TEXT COLLATE NOCASE GENERATED ALWAYS AS (
+     CASE WHEN activity_class IN ('cashin','cashout') THEN substr(trim(json_extract(candidate,
+       CASE activity_class WHEN 'cashin' THEN '$.sender' ELSE '$.recipient' END)),1,80) END
+   ) VIRTUAL;
+   ALTER TABLE gmail_messages ADD COLUMN activity_first TEXT COLLATE NOCASE GENERATED ALWAYS AS (
+     substr(activity_customer,1,instr(activity_customer || ' ',' ')-1)
+   ) VIRTUAL;
+   CREATE INDEX gmail_log_time ON gmail_messages(received_at);
+   CREATE INDEX gmail_log_class ON gmail_messages(activity_class,received_at);
+   CREATE INDEX gmail_log_account ON gmail_messages(account_id,received_at);
+   CREATE INDEX gmail_log_customer ON gmail_messages(activity_customer,received_at) WHERE activity_customer IS NOT NULL;
+   CREATE INDEX gmail_log_first ON gmail_messages(activity_first,received_at) WHERE activity_first IS NOT NULL;`,
+  // v5: forward-only intake sequence, no historical backfill or financial data.
+  `CREATE TABLE gmail_cashin_ready (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT,
+     account_id TEXT NOT NULL, message_id TEXT NOT NULL,
+     UNIQUE(account_id,message_id),
+     FOREIGN KEY(account_id,message_id) REFERENCES gmail_messages(account_id,message_id)
+   );`,
+  `CREATE TABLE gmail_worker_health (singleton INTEGER PRIMARY KEY CHECK(singleton=1), heartbeat INTEGER NOT NULL);`,
 ];
 
 // Simulated transactions only. Every table is prefixed demo_ and the file is
@@ -243,6 +316,27 @@ const LEDGER_MIGRATIONS = [
   );
   CREATE INDEX cashout_announcement_events_due ON cashout_announcement_events(state, next_attempt_at);`,
 
+  // v11: internal Gmail provenance. Only nickname is shown alongside source.
+  `ALTER TABLE demo_payments ADD COLUMN gmail_account_id TEXT;
+   ALTER TABLE demo_payments ADD COLUMN gmail_message_id TEXT;
+   ALTER TABLE demo_payments ADD COLUMN gmail_nickname TEXT;
+   ALTER TABLE demo_payments ADD COLUMN gmail_auth TEXT;
+   ALTER TABLE demo_payments ADD COLUMN gmail_selected_by TEXT;
+   CREATE UNIQUE INDEX demo_payments_gmail ON demo_payments(gmail_account_id,gmail_message_id)
+     WHERE source='gmail';`,
+  `ALTER TABLE demo_cashouts ADD COLUMN gmail_account_id TEXT;
+   ALTER TABLE demo_cashouts ADD COLUMN gmail_message_id TEXT;
+   ALTER TABLE demo_cashouts ADD COLUMN gmail_nickname TEXT;
+   ALTER TABLE demo_cashouts ADD COLUMN gmail_auth TEXT;
+   CREATE UNIQUE INDEX gmail_out_identity ON demo_cashouts(gmail_account_id,gmail_message_id)
+     WHERE gmail_account_id IS NOT NULL;
+   CREATE TABLE gmail_decisions (
+     id INTEGER PRIMARY KEY, cashout_id TEXT NOT NULL, actor_id TEXT NOT NULL, actor TEXT NOT NULL,
+     action TEXT NOT NULL, game_id TEXT, at TEXT NOT NULL);
+   CREATE TABLE duplicate_corrections (
+     id INTEGER PRIMARY KEY, kind TEXT NOT NULL, original TEXT NOT NULL, method TEXT NOT NULL,
+     effect INTEGER NOT NULL, was_settled INTEGER NOT NULL, actor_id TEXT NOT NULL, actor TEXT NOT NULL,
+     reason TEXT NOT NULL, at TEXT NOT NULL, adjustment_id TEXT, UNIQUE(kind,original));`,
 ];
 
 function migrate(db, migrations) {

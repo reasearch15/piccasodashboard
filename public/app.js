@@ -4,7 +4,7 @@
 const METHODS=['Venmo','Chime'],$=id=>document.getElementById(id),money=c=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100),stamp=x=>x?new Date(x).toLocaleString([],{dateStyle:'medium',timeStyle:'short'}):'—',safe=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const frontendRelease = new URL(document.currentScript.src).pathname.split('/')[2];
 let session=null,page='payments',view={},pendingPreview=null,resetTarget=null;
-const admin=()=>session?.user.role==='admin',restricted=p=>['calculations','settlements','staff','trash','attention','announcements'].includes(p);
+const admin=()=>session?.user.role==='admin',restricted=p=>['calculations','settlements','staff','trash','attention','gmail','announcements'].includes(p);
 function note(s){$('notice').textContent=s;$('notice').classList.remove('hidden');clearTimeout(note.t);note.t=setTimeout(()=>$('notice').classList.add('hidden'),4000)}
 
 async function api(path, { method = 'GET', body, signal, recoveryFilters } = {}) {
@@ -39,12 +39,28 @@ function paymentHistory(h) {
   return `<div class="payment-history"><span class="pill history-${safe(h.suggestion)}">${safe(historyLabels[h.suggestion])}</span>
     <span class="small">${h.accepted} accepted · ${h.notOurs} Not Ours${legacy}</span></div>`;
 }
-function paymentRow(p){const settled=p.settled,meta=p.status==='pending'?`Received ${stamp(p.receivedAt)} · Pending acceptance`:`Received ${stamp(p.receivedAt)} · Accepted by ${safe(p.acceptedBy)} at ${stamp(p.acceptedAt)}${settled?' · Settled':''}`;let action=p.status==='pending'?`<button class="btn danger" data-do="delete" data-id="${safe(p.id)}">Not Ours</button><button class="btn" data-do="accept" data-id="${safe(p.id)}">Accept</button>`:settled?'<span class="pill">Settled</span>':admin()?`<button class="btn light" data-do="settle" data-id="${safe(p.id)}">Settle</button>`:'';const statusClass=p.status==='pending'?'red':settled?'settled':'green';return `<div class="item ${statusClass}"><div class="details"><div class="name">${safe(p.method)} · ${safe(p.name)}</div><div class="small">${meta}</div>${paymentHistory(p.history)}</div><b class="amount">${money(p.amountCents)}</b>${action}</div>`}
+function paymentRow(p){const settled=p.settled,meta=p.status==='pending'?`Received ${stamp(p.receivedAt)} · Pending acceptance`:`Received ${stamp(p.receivedAt)} · Accepted by ${safe(p.acceptedBy)} at ${stamp(p.acceptedAt)}${settled?' · Settled':''}`;let action=p.status==='pending'?`<button class="btn danger" data-do="delete" data-id="${safe(p.id)}">Not Ours</button><button class="btn" data-do="accept" data-id="${safe(p.id)}">Accept</button>`:settled?'<span class="pill">Settled</span>':admin()?`<button class="btn light" data-do="settle" data-id="${safe(p.id)}">Settle</button>`:'';const statusClass=p.status==='pending'?'red':settled?'settled':'green';return `<div class="item ${statusClass}"><div class="details"><div class="name">${safe(p.method)} · ${safe(p.name)}${p.source==='gmail'?` <span class="pill gmail-source">Gmail · ${safe(p.gmailNickname)}</span>`:''}</div><div class="small">${meta}</div>${paymentHistory(p.history)}${p.status==='accepted'?correctionButton('in',p):''}</div><b class="amount">${money(p.amountCents)}</b>${action}</div>`}
 function payments(){return `<div class="panel"><div class="row"><div><h2>Incoming Payments</h2><div class="muted">Pending first · Accepted next · Settled last</div></div><span class="pill">${session.dataMode==='production'?'Live':'Demo'}</span></div>${view.payments.map(paymentRow).join('')||'<div class="empty">No payments</div>'}</div>`}
 const DELIVERY={queued:'Queued',sending:'Sending',sent:'Sent',failed:'Failed'},REMOVAL={pending:'Removing group message…',removed:'Group message removed',failed:'Group message removal failed'};
-function cashoutRow(o){const cls=o.status==='pending'?'red':o.status==='cancelled'?'':o.settled?'settled':'green',meta=o.status==='done'?` · Completed${o.completedBy?` by ${safe(o.completedBy)}`:''} ${stamp(o.completedAt)}`:o.status==='cancelled'?` · Cancelled by ${safe(o.cancelledBy)} at ${stamp(o.cancelledAt)}${o.telegramRemoval?` · ${REMOVAL[o.telegramRemoval]}`:''}`:` · Pending${o.deliveryStatus?` · Telegram: ${DELIVERY[o.deliveryStatus]}`:''}`,manual=session.cashoutCompletion==='dashboard',action=o.status==='pending'?`${admin()&&o.deliveryStatus==='failed'?`<button class="btn light" data-do="retrydelivery" data-id="${safe(o.id)}">Retry Delivery</button>`:''}${admin()?`<button class="btn danger" data-do="cancel" data-id="${safe(o.id)}">Cancel</button>`:''}${manual?`<button class="btn light" data-do="done" data-id="${safe(o.id)}">Demo: Mark Done</button>`:''}`:`${admin()&&o.telegramRemoval==='failed'?`<button class="btn light" data-do="retryremoval" data-id="${safe(o.id)}">Retry Removal</button>`:''}<span class="pill">${o.status==='cancelled'?'Cancelled':o.settled?'Settled':'Completed'}</span>`;return `<div class="item ${cls}"><div class="details"><div class="name">${o.isTest?'<span class="pill test-pill">TEST — $0.00</span> ':''}${safe(o.method)} · ${safe(o.name)} · ${safe(o.gameName || 'Game not recorded')}</div><div class="small">${o.requestId?`${safe(o.requestId)} · `:''}Created by ${safe(o.createdBy)} at ${stamp(o.createdAt)}${meta}</div></div><b>${o.isTest?'TEST — $0.00':money(o.amountCents)}</b>${action}</div>`}
+function correctionButton(kind,item){
+  if(!admin() || !session.gmailLive || item.isTest || item.adjustment || item.corrected) return '';
+  return `<button class="btn light duplicate-review" data-do="correctduplicate" data-id="${kind}-${safe(item.id)}">Review duplicate</button>`;
+}
+function receiptRow(o){
+  const id=safe(o.id),pending=o.status==='pending',done=o.status==='done';
+  const actions=pending ? `<select id="receipt-${id}" aria-label="Game for ${safe(o.name)}" required>
+    <option value="">Select game</option>${view.games.map(g=>`<option value="${safe(g.id)}">${safe(g.name)}</option>`).join('')}</select>
+    <button class="btn danger" data-do="rejectreceipt" data-id="${id}">Not Ours</button>
+    <button class="btn" data-do="acceptreceipt" data-id="${id}">Accept</button>`
+    : done ? correctionButton('out',o) : admin()?`<button class="btn light" data-do="restorereceipt" data-id="${id}">Restore</button>`:'';
+  return `<div class="item receipt ${pending?'red':done?o.settled?'settled':'green':''}"><div class="details">
+    <div class="name">Chime · ${safe(o.name)} <span class="pill gmail-source">Gmail · ${safe(o.gmailNickname)}</span></div>
+    <div class="small">Already sent · ${stamp(o.createdAt)} · ${pending?'Pending review':done?safe(o.gameName)+' · Accepted by '+safe(o.completedBy)+' · '+stamp(o.completedAt)+(o.settled?' · Settled':''):'Not Ours'}</div>
+    </div><b>${money(o.amountCents)}</b>${actions}</div>`;
+}
+function cashoutRow(o){if(o.source==='gmail')return receiptRow(o);const cls=o.status==='pending'?'red':o.status==='cancelled'?'':o.settled?'settled':'green',meta=o.status==='done'?` · Completed${o.completedBy?` by ${safe(o.completedBy)}`:''} ${stamp(o.completedAt)}`:o.status==='cancelled'?` · Cancelled by ${safe(o.cancelledBy)} at ${stamp(o.cancelledAt)}${o.telegramRemoval?` · ${REMOVAL[o.telegramRemoval]}`:''}`:` · Pending${o.deliveryStatus?` · Telegram: ${DELIVERY[o.deliveryStatus]}`:''}`,manual=session.cashoutCompletion==='dashboard',action=o.status==='pending'?`${admin()&&o.deliveryStatus==='failed'?`<button class="btn light" data-do="retrydelivery" data-id="${safe(o.id)}">Retry Delivery</button>`:''}${admin()?`<button class="btn danger" data-do="cancel" data-id="${safe(o.id)}">Cancel</button>`:''}${manual?`<button class="btn light" data-do="done" data-id="${safe(o.id)}">Demo: Mark Done</button>`:''}`:`${admin()&&o.telegramRemoval==='failed'?`<button class="btn light" data-do="retryremoval" data-id="${safe(o.id)}">Retry Removal</button>`:''}<span class="pill">${o.status==='cancelled'?'Cancelled':o.settled?'Settled':'Completed'}</span>`;return `<div class="item ${cls}"><div class="details"><div class="name">${o.isTest?'<span class="pill test-pill">TEST — $0.00</span> ':''}${safe(o.method)} · ${safe(o.name)} · ${safe(o.gameName || 'Game not recorded')}</div><div class="small">${o.requestId?`${safe(o.requestId)} · `:''}Created by ${safe(o.createdBy)} at ${stamp(o.createdAt)}${meta}</div>${o.status==='done'?correctionButton('out',o):''}</div><b>${o.isTest?'TEST — $0.00':money(o.amountCents)}</b>${action}</div>`}
 function cashout(){const a=view.cashouts.slice().sort((a,b)=>(a.status==='pending'?0:1)-(b.status==='pending'?0:1)||new Date(b.createdAt)-new Date(a.createdAt));return `<div class="panel form"><h2>New Cash Out Request</h2><div class="field"><label for="cashout-game">Game Name</label><select id="cashout-game" required><option value="">Select Game</option>${(view.games || []).map(game=>`<option value="${safe(game.id)}">${safe(game.name)}</option>`).join('')}</select></div><div class="field"><label for="method">Payment Method</label><select id="method">${METHODS.map(m=>`<option>${m}</option>`).join('')}</select></div><div class="field"><label for="tag">Payment Name or Tag</label><input id="tag" maxlength="80"></div><div class="field"><label for="amount">Amount in USD</label><input id="amount" inputmode="decimal" placeholder="0.00"></div>${admin()?'<label><input id="test-cashout" type="checkbox" data-do="toggletest"> Test request (TEST — $0.00, never counted)</label><div class="field"></div>':''}<button class="btn" data-do="send">Send Request</button></div><div class="panel"><h2>Cash Out Requests</h2>${a.map(cashoutRow).join('')||'<div class="empty">No cash-out requests</div>'}</div>`}
-function calculations(){return `<div class="grid">${METHODS.map(m=>{const t=view.totals[m];return `<div class="panel"><h2>${m}</h2><div class="name">Lifetime Totals</div><div class="row breakdown"><span>Accepted In</span><b>${money(t.acceptedIn)}</b></div><div class="row"><span>Completed Out</span><b>${money(t.completedOut)}</b></div><div class="row"><span>Total Settlements</span><b>${money(t.totalSettlements)}</b></div><div class="name breakdown">Current Running Period</div><div class="row"><span>Running In</span><b>${money(t.runningIn)}</b></div><div class="row"><span>Running Out</span><b>${money(t.runningOut)}</b></div><div class="muted breakdown">Running Balance · Running In − Running Out</div><div class="metric ${t.running<0?'negative':''}">${money(t.running)}</div></div>`}).join('')}</div>`}
+function calculations(){return `${view.corrections?.length?`<details class="panel"><summary>Recent duplicate corrections</summary>${view.corrections.map(c=>`<p>${stamp(c.at)} · ${safe(c.actor)} · ${safe(c.original)} · ${safe(c.method)} ${money(c.effect)} · ${safe(c.reason)} ${c.adjustment_id?' · Adjustment '+safe(c.adjustment_id):''}</p>`).join('')}</details>`:''}<div class="grid">${METHODS.map(m=>{const t=view.totals[m];return `<div class="panel"><h2>${m}</h2><div class="name">Lifetime Totals</div><div class="row breakdown"><span>Accepted In</span><b>${money(t.acceptedIn)}</b></div><div class="row"><span>Completed Out</span><b>${money(t.completedOut)}</b></div><div class="row"><span>Total Settlements</span><b>${money(t.totalSettlements)}</b></div><div class="name breakdown">Current Running Period</div><div class="row"><span>Running In</span><b>${money(t.runningIn)}</b></div><div class="row"><span>Running Out</span><b>${money(t.runningOut)}</b></div><div class="muted breakdown">Running Balance · Running In − Running Out</div><div class="metric ${t.running<0?'negative':''}">${money(t.running)}</div></div>`}).join('')}</div>`}
 function settlements(){return `<div class="panel"><h2>Settlement History</h2>${view.settlements.slice().reverse().map(s=>{const n=s.number,color=s.color;return `<div class="item report settlement-card" style="--settlement-color:${safe(color)}"><div class="details"><div class="name"><span class="pill settlement-badge">#${n}</span> ${safe(s.method)} · ${safe(s.id)}</div><div class="small">${stamp(s.createdAt)} · Admin ${safe(s.admin)} · Previous cutoff ${safe(s.previousCutoffPaymentId||'None')} · New cutoff ${safe(s.newCutoffPaymentId)}</div><div class="small">Incoming ${money(s.incomingCents)} · Outgoing ${money(s.outgoingCents)} · Net ${money(s.netCents)} · Remaining ${money(s.remainingCents)}</div><details><summary>Complete transaction breakdown</summary><div class="breakdown">${[...s.incoming.map(t=>`<div class="row"><span><b>Incoming · ${safe(t.name)}</b><span class="small">Accepted by: ${safe(t.acceptedBy||'Unknown')} · Accepted ${stamp(t.acceptedAt||t.timestamp)}</span></span><b>+${money(t.amountCents)}</b></div>`),...s.cashouts.map(t=>`<div class="row"><span><b>Cash-out · ${safe(t.name)}</b><span class="small">Requested by: ${safe(t.requestedBy||'Unknown')} · Requested ${stamp(t.timestamp)}</span></span><b>−${money(t.amountCents)}</b></div>`)].join('')||'<div class="small">No transactions</div>'}</div></details></div><strong>${money(s.netCents)}</strong></div>`}).join('')||'<div class="empty">No settlements yet</div>'}</div>`}
 function staff(){return `<div class="panel form"><h2>Create Staff Account</h2><div class="muted field">Usernames are 3–32 characters (letters, numbers, dot, underscore, hyphen). Passwords must be at least 8 characters and are stored only as Argon2id hashes.</div><div class="field"><label for="staffname">Staff Username</label><input id="staffname" maxlength="32" required autocomplete="off" autocapitalize="none" spellcheck="false"></div><div class="field"><label for="staffpassword">Initial Password</label><input id="staffpassword" type="password" minlength="8" maxlength="128" required autocomplete="new-password"></div><label><input id="show-staff-password" type="checkbox" data-do="showstaffpassword"> Show Password</label><div class="field"></div><button class="btn" data-do="addstaff">Create Staff Account</button></div><div class="panel"><h2>Staff List</h2>${view.staff.map(u=>`<div class="item"><span class="details"><b>${safe(u.username)}</b><div class="small">${u.disabled?'Disabled':'Active'} · Created ${stamp(u.createdAt)} · Password is not displayed</div></span><span class="pill">${u.disabled?'Disabled':'Staff'}</span><button class="btn light" data-do="resetpassword" data-id="${safe(u.id)}">Reset Password</button><button class="btn ${u.disabled?'light':'danger'}" data-do="${u.disabled?'enablestaff':'disablestaff'}" data-id="${safe(u.id)}">${u.disabled?'Enable':'Disable'}</button></div>`).join('')||'<div class="empty">No staff accounts yet</div>'}</div><div class="panel form"><h2>Change Your Password</h2><div class="muted field">Signed in as ${safe(session.user.username)}. Changing your password signs out every other session.</div><div class="field"><label for="current-password">Current Password</label><input id="current-password" type="password" maxlength="128" autocomplete="current-password"></div><div class="field"><label for="new-password">New Password</label><input id="new-password" type="password" minlength="8" maxlength="128" autocomplete="new-password"></div><div class="field"><label for="confirm-password">Confirm New Password</label><input id="confirm-password" type="password" minlength="8" maxlength="128" autocomplete="new-password"></div><label><input id="show-own-password" type="checkbox" data-do="showownpassword"> Show Passwords</label><div class="field"></div><button class="btn" data-do="changepassword">Change Password</button></div>`}
 const notOursFilters = { q: '', actor: '', method: '', date: '' };
@@ -292,16 +308,253 @@ function announcements() {
     <div class="panel announcement-history"><h2>Announcement History</h2>${rows || '<div class="empty">No announcements</div>'}${announcementCursor ? '<button class="btn light" data-do="announcementnewest">Newest</button>' : ''}
     ${view.nextCursor ? '<button class="btn light" data-do="announcementolder">Older</button>' : ''}</div></div>`;
 }
-const views={announcements,payments,cashout,calculations,settlements,staff,trash,attention},loaders={announcements:async()=>{try{const [history,catalog,top]=await Promise.all([api(announcementPath+(announcementCursor?'?cursor='+encodeURIComponent(announcementCursor):'')),api('/api/cashout-games'),api(announcementPath+'?section=top-games'+(topCursor?'&cursor='+encodeURIComponent(topCursor):'')).catch(()=>null)]);return {...history,top,games:catalog.games}}catch(error){return {announcementLoadError:error.message}}},payments:()=>api('/api/payments'),cashout:async()=>{const [requests,catalog]=await Promise.all([api('/api/cashouts'),api('/api/cashout-games')]);return {...requests,games:catalog.games}},calculations:()=>api('/api/calculations'),settlements:()=>api('/api/settlements'),staff:()=>api('/api/staff'),attention:()=>api('/api/attention')},titles={announcements:'Cash-Out Announcements',payments:'Payments',cashout:'Cash Out',calculations:'Calculations',settlements:'Settlement History',staff:'Staff Management',trash:'Not Ours',attention:'Admin Attention'};
-async function render(){if(restricted(page)&&!admin())page='payments';const current=page,generation=++renderGeneration;document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x.dataset.page===current));$('heading').textContent=titles[current];
+const gmailBase = '/api/gmail/accounts';
+let gmailEdit = null;
+function detectedEmails() {
+  return `<details id="gm-log" class="panel gm-log">
+    <summary>Detected Emails <span class="small">Read-only activity</span></summary>
+    <form class="gm-filters">
+      <label>Received<select name="period">
+        <option value="24">Last 24 hours</option><option value="today">Today</option>
+        <option value="7">Last 7 days</option><option value="30">Last 30 days</option>
+        <option value="custom">Custom dates</option></select></label>
+      <label hidden>From<input type="date" name="start"></label>
+      <label hidden>Through<input type="date" name="end"></label>
+      <label>Account<select name="account"><option value="">All accounts</option>
+        ${view.accounts.map(a=>`<option value="${safe(a.id)}">${safe(a.nickname)}</option>`).join('')}</select></label>
+      <label>Show<select name="category"><option value="">All messages</option>
+        <option value="cashin">Cash-in</option><option value="cashout">Cash-out</option>
+        <option value="request">Payment requests</option><option value="unsupported">Unsupported</option>
+        <option value="quarantine">Quarantined</option><option value="rejected">Rejected</option></select></label>
+      <label>Customer<input name="search" type="search" maxlength="80" placeholder="Exact first or full name" autocomplete="off"></label>
+      <button class="btn">Apply</button><button class="btn light" type="reset">Reset</button>
+    </form>
+    <div class="gm-line"><button class="btn light" type="button" name="refresh">Refresh activity</button>
+      <span class="small" role="status"></span></div>
+    <div class="gm-results"></div>
+    <div class="gm-line"><button class="btn light" name="prev" disabled>Newer</button>
+      <button class="btn light" name="next" disabled>Older</button></div>
+    <p class="small">Newest receipts first · Local time · 25 per page. Authentication reflects the recorded processing outcome.</p>
+  </details>`;
+}
+
+function logRow(r,refresh) {
+  const classification={cashin:view.production?'Incoming payment':'Shadow payment',cashout:view.production?'Outgoing payment':'Shadow payment',request:'Payment request',
+    unsupported:'Unsupported',quarantine:'Quarantined',rejected:'Rejected'};
+  const value=(label,content)=>`<td data-label="${label}">${safe(content??'—')}</td>`;
+  const tr=document.createElement('tr');
+  tr.innerHTML=`<td data-label="Notification">${safe(stamp(r.notificationAt??r.received))}
+    ${r.notificationAt==null?'<small>Receipt time</small>':''}</td>
+    ${value('Account',r.nickname)}${value('Customer',r.customer)}
+    ${value('Amount',r.amountCents==null?null:money(r.amountCents))}
+    ${value('Direction',({cashin:'Cash-in',cashout:'Cash-out'})[r.direction])}
+    <td data-label="Classification">${safe(classification[r.category])}${r.detail?`<small>${safe(r.detail)}</small>`:''}</td>
+    <td data-label="Authentication"><span class="pill ${r.authentication==='Passed'?'gm-healthy':''}">${safe(r.authentication)}</span></td>`;
+  if(r.projection?.ticket){
+    const button=document.createElement('button');
+    button.className='btn light gm-select-payment';
+    button.textContent='Add to demo';
+    button.onclick=async()=>{
+      if(!confirm(`Add ${r.customer} · ${money(r.amountCents)} from ${r.nickname} to pending demo Payments? Staff must still accept it.`)) return;
+      button.disabled=true;
+      try {
+        await post('/api/gmail/cashin/select',{ticket:r.projection.ticket});
+        note('Added to pending demo Payments.');
+      } catch(error){ note(error.message); }
+      finally { refresh(); }
+    };
+    tr.cells[5].append(button);
+  } else if(r.projection?.status) {
+    const state=document.createElement('small');
+    state.textContent='Demo · '+(r.projection.status==='deleted'?'Not Ours':r.projection.status);
+    tr.cells[5].append(state);
+  }
+  return tr;
+}
+
+let stopActivity;
+function bindActivity() {
+  const panel=$('gm-log');
+  const find=s=>panel.querySelector(s);
+  const form=find('form'), fields=form.elements, status=find('[role=status]');
+  const next=find('[name=next]'), prev=find('[name=prev]'), results=find('.gm-results');
+  const table=document.createElement('table');
+  table.innerHTML='<thead><tr><th>Notification</th><th>Account</th><th>Customer</th><th>Amount</th><th>Direction</th><th>Classification</th><th>Authentication</th></tr></thead><tbody></tbody>';
+  const tbody=table.tBodies[0];
+  let request,timer,filters,until,cursors=[],older=null,cache=new Map();
+  function range(period) {
+    const now=Date.now();
+    const today=new Date(now); today.setHours(0,0,0,0);
+    let from=now-86400000,end=now+1;
+    if(period==='today') from=+today;
+    if(period==='7'||period==='30') from=now-Number(period)*86400000;
+    if(period==='custom'){
+      const through=new Date(fields.end.value+'T00:00:00');
+      through.setDate(through.getDate()+1);
+      from=+new Date(fields.start.value+'T00:00:00');
+      end=+through;
+      if(!(from<end)) throw new Error('Choose a valid date range.');
+    }
+    return {from,until:end};
+  }
+  function custom() {
+    for(const input of [fields.start,fields.end]){
+      input.parentElement.hidden=fields.period.value!=='custom';
+      input.required=!input.parentElement.hidden;
+    }
+  }
+  function cancel() {
+    request?.abort();
+    clearTimeout(timer);
+  }
+  stopActivity=cancel;
+  async function load(move='refresh') {
+    cancel();
+    if(!panel.open || !panel.isConnected) return;
+    const controller=request=new AbortController();
+    const stack=move==='next'?[...cursors,older]:move==='prev'?cursors.slice(0,-1):move==='apply'?[]:cursors;
+    const pageFilters=move==='apply'?{period:fields.period.value,category:fields.category.value,
+      account:fields.account.value,search:fields.search.value.trim()}:filters;
+    next.disabled=prev.disabled=true;
+    status.textContent='Checking activity…';
+    try {
+      const pinned=move!=='apply' && (stack.length || pageFilters.period==='custom');
+      const bounds=pinned?until:range(pageFilters.period);
+      const {category,account,search}=pageFilters;
+      const data=await api('/api/gmail/activity',{method:'POST',body:{category,account,search,...bounds,cursor:stack.at(-1)??null,known:[...cache.keys()]},signal:controller.signal});
+      if(controller.signal.aborted||!panel.isConnected||!panel.open) return;
+      filters=pageFilters; until=bounds; cursors=stack; older=data.next;
+      const nodes=new Map(cache);
+      for(const row of data.changes) nodes.set(row.token,logRow(row,()=>load()));
+      cache=new Map(data.order.map(token=>[token,nodes.get(token)]));
+      if(!cache.size) results.textContent='No messages match these filters.';
+      else {
+        if(!results.contains(table)) results.replaceChildren(table);
+        let i=0;
+        for(const node of cache.values()){
+          if(tbody.children[i]!==node) tbody.insertBefore(node,tbody.children[i]||null);
+          i++;
+        }
+        while(tbody.children.length>i) tbody.lastChild.remove();
+      }
+      status.textContent='Page '+(stack.length+1)+' · '+cache.size+' shown · Updated '+new Date().toLocaleTimeString();
+    } catch(e) {
+      if(!controller.signal.aborted) status.textContent=e.message;
+    } finally {
+      if(!controller.signal.aborted){
+        next.disabled=!older; prev.disabled=!cursors.length;
+        if(panel.open && !cursors.length && filters) timer=setTimeout(poll,30000);
+      }
+    }
+  }
+  function poll(){
+    if(!panel.open||!panel.isConnected) return;
+    if(document.hidden) timer=setTimeout(poll,30000);
+    else load();
+  }
+  panel.ontoggle=()=>{ if(panel.open) load('apply'); else cancel(); };
+  fields.period.onchange=custom;
+  form.onsubmit=e=>{ e.preventDefault(); load('apply'); };
+  form.onreset=()=>queueMicrotask(()=>{custom();load('apply');});
+  find('[name=refresh]').onclick=()=>load(filters?'refresh':'apply');
+  next.onclick=()=>load('next'); prev.onclick=()=>load('prev');
+}
+
+function gmailVerification(button) {
+  const v=view.verification;
+  if(!v) return '';
+  const fields=[
+    ['Last key refresh',stamp(v.lastRefresh)],['Unknown selectors seen',v.unknown],['Failed lookups',v.failures],
+    ['Quarantined',v.quarantined],['Pending retries',v.pending],['Permanently rejected',v.rejected],
+    ['Last recovery',stamp(v.lastRecovery)],['Next retry',stamp(v.nextRetry)]
+  ];
+  return `<section class="panel gm-account"><div class="gm-line"><h2>Signing keys</h2>
+    <span class="pill">${safe(v.status)}</span></div>
+    <div class="gm-grid gm-stats">${fields.map(([label,value])=>`<div>${label}<strong>${safe(value)}</strong></div>`).join('')}</div>
+    ${v.detail?`<p class="gm-error">Verification issue · ${safe(v.detail)}</p>`:''}
+    <div class="gm-line">${button('retry','Retry verification','','light',!v.pending || !view.available)}
+    <span class="small">Retries use encrypted copies. Disabled accounts stay paused.</span></div></section>`;
+}
+function gmail() {
+  const edit = view.accounts.find(a => a.id === gmailEdit);
+  const button = (action, label, id='', style='light', disabled=false) =>
+    `<button class="btn ${style}" data-do="gm${action}" data-id="${id}" ${disabled ? 'disabled' : ''}>${label}</button>`;
+  const toggle = (key,label) => `<label><input type="checkbox" id="gm-${key}" ${edit && !edit[key] ? '' : 'checked'}> ${label}</label>`;
+  const start = new Date(edit?.startAt ?? Date.now());
+  const local = new Date(+start-start.getTimezoneOffset()*60000).toISOString().slice(0,23);
+  const form = gmailEdit !== null ? `<div class="panel gm-editor">
+    <h2>${edit ? 'Edit account' : 'Add Gmail account'}</h2>
+    <div class="gm-grid">
+    <div class="field"><label for="gm-name">Nickname</label><input id="gm-name" maxlength="64" value="${safe(edit?.nickname)}"></div>
+    <div class="field"><label for="gm-email">Gmail address</label><input id="gm-email" type="email" value="${safe(edit?.email)}" ${edit?'readonly':''}></div>
+    <div class="field"><label for="gm-secret">${edit?'Replace App Password (optional)':'Google App Password'}</label><input type="password" id="gm-secret" autocomplete="new-password" maxlength="24"></div>
+    <div class="field"><label for="gm-start">Sync from · local time</label><input type="datetime-local" step="0.001" id="gm-start" value="${local}"></div>
+    </div>
+    <div class="gm-line">${toggle('enabled','Enabled')}${toggle('cashin','Cash-in')}${toggle('cashout','Cash-out')}</div>
+    <p class="small">Saving tests new credentials first. Moving the start date earlier rescans the inbox.</p>
+    <div class="gm-line">${button('save','Save account',edit?.id,'')}${button('validate','Test connection',edit?.id)}${button('cancel','Cancel')}</div></div>` : '';
+  const list = view.accounts.map(a => `<section class="panel gm-account">
+    <div class="gm-line"><h2>${safe(a.nickname)}</h2><span class="pill gm-${safe(a.status)}">${safe(a.status.replaceAll('_',' '))}</span></div>
+    <div class="small">${safe(a.email)}</div>
+    <div class="gm-grid gm-stats">
+      <div>Detection<strong>${[a.cashin && 'Cash-in', a.cashout && 'Cash-out'].filter(Boolean).join(' · ') || 'Off'}</strong></div>
+      <div>Last successful sync<strong>${stamp(a.lastSuccess)}</strong></div>
+      <div>Messages recorded<strong>${a.messages}</strong></div>
+    </div>
+    ${a.error ? `<p class="gm-error">Last error · ${safe(a.error.replaceAll('_',' '))}</p>` : ''}
+    <div class="gm-line">${button('sync','Sync now',a.id,'',!a.enabled||!(a.cashin||a.cashout)||a.status==='syncing')}
+    ${button('test','Test connection',a.id)}${button('open','Edit',a.id)}${button('switch',a.enabled?'Disable':'Enable',a.id)}
+    ${button('remove','Remove',a.id,'danger')}</div></section>`).join('');
+  return `<div class="gm-wrap"><div class="gm-head"><div><b>${view.production?'Live Chime · '+(Date.now()-view.heartbeat<60000?'Worker online':'Check worker'):view.cashinMode==='off'?'Shadow mode · Read-only':'Demo cash-in · '+safe(view.cashinMode)}</b>
+    <div class="small">${view.production?'Verified payments enter Payments and Cash Out for staff review.':view.cashinMode==='forward'?'New eligible Chime receipts enter pending demo Payments.':view.cashinMode==='selected'?'Select individual Chime cash-ins in Detected Emails to add them to demo Payments.':'Inbox checks cannot create transactions or publish announcements.'}</div></div>
+    <div class="gm-line">${button('refresh','Refresh')}${button('open','Add account','','',!view.available)}</div></div>
+    ${detectedEmails()}
+    ${gmailVerification(button)}
+    ${!view.available ? '<div class="panel">Gmail access is disabled. Local setup requires a separate encryption key and explicit network approval.</div>' : form + (list || '<div class="panel">No Gmail accounts connected.</div>')}</div>`;
+}
+function gmailFields() {
+  return { nickname:$('gm-name').value.trim(),email:$('gm-email').value.trim(),password:$('gm-secret').value,
+    enabled:$('gm-enabled').checked,cashin:$('gm-cashin').checked,cashout:$('gm-cashout').checked,
+    startAt:new Date($('gm-start').value).toISOString() };
+}
+const gmailActions = {
+  gmrefresh(){},
+  async gmretry(){
+    const {queued}=await post('/api/gmail/verification/retry');
+    note(queued+(queued===1?' message':' messages')+' queued for verification.');
+  },
+  gmopen(id){ gmailEdit=id; },
+  gmcancel(){ gmailEdit=null; },
+  async gmvalidate(id){
+    await post(gmailBase+(id?'/'+id:'')+'/test',gmailFields());
+    note('Connected to the read-only inbox.');
+  },
+  async gmsave(id){
+    await post(gmailBase+(id?'/'+id+'/edit':''),gmailFields());
+    if ($('gm-secret')) $('gm-secret').value='';
+    gmailEdit=null;
+    note('Gmail account saved.');
+  },
+  async gmswitch(id){ await post(gmailBase+'/'+id+'/edit',{enabled:!view.accounts.find(a=>a.id===id).enabled}); },
+  async gmtest(id){ await post(gmailBase+'/'+id+'/test'); note('Connection successful.'); },
+  async gmsync(id){ await post(gmailBase+'/'+id+'/sync'); note('Sync queued. Refresh to check progress.'); },
+  async gmremove(id){
+    if (!confirm('Remove this account and its saved password? Recorded history will be retained.')) return;
+    await post(gmailBase+'/'+id+'/remove');
+    gmailEdit=null;
+  }
+};
+const views={gmail,announcements,payments,cashout,calculations,settlements,staff,trash,attention},loaders={gmail:()=>api(gmailBase),announcements:async()=>{try{const [history,catalog,top]=await Promise.all([api(announcementPath+(announcementCursor?'?cursor='+encodeURIComponent(announcementCursor):'')),api('/api/cashout-games'),api(announcementPath+'?section=top-games'+(topCursor?'&cursor='+encodeURIComponent(topCursor):'')).catch(()=>null)]);return {...history,top,games:catalog.games}}catch(error){return {announcementLoadError:error.message}}},payments:()=>api('/api/payments'),cashout:async()=>{const [requests,catalog]=await Promise.all([api('/api/cashouts'),api('/api/cashout-games')]);return {...requests,games:catalog.games}},calculations:async()=>({...await api('/api/calculations'),...session.gmailLive?await api('/api/corrections'):{}}),settlements:()=>api('/api/settlements'),staff:()=>api('/api/staff'),attention:()=>api('/api/attention')},titles={gmail:'Gmail Management',announcements:'Cash-Out Announcements',payments:'Payments',cashout:'Cash Out',calculations:'Calculations',settlements:'Settlement History',staff:'Staff Management',trash:'Not Ours',attention:'Admin Attention'};
+async function render(){stopActivity?.();stopActivity=null;if(restricted(page)&&!admin())page='payments';const current=page,generation=++renderGeneration;document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x.dataset.page===current));$('heading').textContent=titles[current];
   if (current==='trash') return renderRecovery(generation);
   clearTimeout(searchTimer);
   searchTimer=null;
   recoveryRequest?.abort();
   let data;try{data=await loaders[current]()}catch(e){return note(e.message)}if(current!==page||generation!==renderGeneration)return;view=data;
   // Live refreshes must not wipe what someone is typing.
-  const kept=[...$('content').querySelectorAll('input[id],select[id]')].filter(x=>!isPublicationControl(x.id)&&!x.id.startsWith('top-')).map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]),focused=document.activeElement?.id;
+  const kept=[...$('content').querySelectorAll('input[id],select[id]')].filter(x=>!x.id.startsWith('gm-')&&!isPublicationControl(x.id)&&!x.id.startsWith('top-')).map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]),focused=document.activeElement?.id;
   $('content').innerHTML=views[current]();
+  if(current==='gmail') bindActivity();
   kept.forEach(([id,v])=>{const x=$(id);if(x){if(x.type==='checkbox')x.checked=v;else x.value=v}});if($('show-staff-password'))actions.showstaffpassword();if($('show-own-password'))actions.showownpassword();if(focused&&$(focused))$(focused).focus();if(current==='announcements'){announcementPreview();if(topPreview && $('top-preview'))showAnnouncementPreview($('top-preview'),topPreview)}scheduleAnnouncementRefresh()}
 
 function scheduleAnnouncementRefresh() {
@@ -322,7 +575,27 @@ const LIVE={payments:['payments','settlements'],cashout:['cashouts','settlements
 function connectLive(){const es=new EventSource('/api/events');let t;es.addEventListener('ready',()=>render());es.addEventListener('change',e=>{let topics=[];try{topics=JSON.parse(e.data).topics}catch{}if((LIVE[page]||[]).some(x=>topics.includes(x))){clearTimeout(t);t=setTimeout(render,250)}else if(topics.includes('attention'))refreshAttentionCount()});es.onerror=async()=>{if(es.readyState===EventSource.CLOSED){try{await api('/api/session');setTimeout(connectLive,3000)}catch{}}}}
 
 const post=(path,body)=>api(path,{method:'POST',body});
-const actions={
+const actions={...gmailActions,
+  async acceptreceipt(id){
+    const game=$('receipt-'+id);
+    if(!game.value){game.reportValidity();return;}
+    const gameId=game.value;
+    if(confirm('Accept this already sent payment for '+game.selectedOptions[0].text+'? This records completion and may publish an announcement.'))
+      await post('/api/cashouts/'+id+'/gmail-accept',{gameId});
+  },
+  async rejectreceipt(id){if(confirm('Mark this receipt Not Ours?')) await post('/api/cashouts/'+id+'/gmail-reject');},
+  async restorereceipt(id){if(confirm('Restore this receipt for staff review?')) await post('/api/cashouts/'+id+'/gmail-restore');},
+  async correctduplicate(key){
+    const kind=key.split('-')[0],id=key.slice(kind.length+1);
+    const item=(kind==='in'?view.payments:view.cashouts).find(r=>r.id===id);
+    const effect=(kind==='in'?-1:1)*item.amountCents;
+    if(kind==='out'&&!confirm('Review Announcement History for picasso:'+id+' first. Reconcile uncertain delivery and remove or correct published duplicates there. Have you reviewed publication?'))return;
+    const reason=prompt('Duplicate '+id+' · '+item.method+' · '+item.name+' · '+money(item.amountCents)+'\n'+
+      (item.settled?'Post an opposite adjustment in the current period.':'Exclude the duplicate from open totals.')+
+      ' Balance change '+money(effect)+'. Enter the reason (5–300 characters).');
+    if(reason && confirm('Record this audited correction? Balance change '+money(effect)+'. This cannot be undone here.'))
+      await post('/api/corrections/'+kind+'/'+id,{reason,settled:item.settled,effect,reviewed:true});
+  },
   async sendannouncement() {
     const button = $('send-announcement');
     if (sendingManualAnnouncement) return;
@@ -452,7 +725,7 @@ const actions={
 };
 
 $('content').addEventListener('input', event => { if (['announcement-game','announcement-amount'].includes(event.target.id)) announcementPreview(); });
-$('content').onclick=async e=>{const b=e.target.closest('[data-do]');if(!b||!actions[b.dataset.do])return;try{await actions[b.dataset.do](b.dataset.id);if(!['settle','showstaffpassword','showownpassword','resetpassword','toggletest','announcementpermissions','toppreview'].includes(b.dataset.do))await render()}catch(err){
+$('content').onclick=async e=>{const b=e.target.closest('[data-do]');if(!b||!actions[b.dataset.do])return;try{await actions[b.dataset.do](b.dataset.id);if(!['gmvalidate','settle','showstaffpassword','showownpassword','resetpassword','toggletest','announcementpermissions','toppreview'].includes(b.dataset.do))await render()}catch(err){
   note(err.message);
   if (b.dataset.do === 'restore' && err.status === 409 && page === 'trash') await render();
 }};
@@ -467,7 +740,7 @@ $('content').addEventListener('change', event => {
   notOursFilters[key] = event.target.value;
   resetRecovery();
 });
-document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>{page=b.dataset.page;render()});
+document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>{gmailEdit=null;page=b.dataset.page;render()});
 $('confirm-settlement').onclick=async e=>{e.preventDefault();$('settlement-dialog').close();const p=pendingPreview;pendingPreview=null;if(!p?.ok)return;try{await post('/api/settlements',{paymentId:p.selected.id})}catch(err){note(err.message)}render()};
 $('confirm-reset-password').onclick=async e=>{e.preventDefault();const password=$('reset-password').value;if(password.length<8)return note('Password must be at least 8 characters.');const u=resetTarget;try{await post(`/api/staff/${encodeURIComponent(u.id)}/password`,{password});$('password-dialog').close();$('reset-password').value='';note(`Password reset for ${u.username}. Their active sessions were signed out.`)}catch(err){note(err.message)}};
 document.querySelectorAll('[data-toggle-password]').forEach(b=>b.onclick=()=>{const input=$(b.dataset.togglePassword),show=input.type==='password';input.type=show?'text':'password';b.textContent=show?'Hide':'Show';b.setAttribute('aria-pressed',String(show))});

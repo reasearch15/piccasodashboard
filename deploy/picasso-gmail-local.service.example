@@ -1,0 +1,20 @@
+# Optional local systemd user unit. Not installed or started by deploy.sh.
+[Unit]
+Description=Picasso local Gmail shadow synchronizer
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=4
+
+[Service]
+Type=simple
+WorkingDirectory=%h/picasso-dashboard
+EnvironmentFile=%h/.config/picasso/gmail-local.env
+ExecStart=/usr/bin/node server/gmail/worker.js
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

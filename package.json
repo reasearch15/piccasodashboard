@@ -9,7 +9,15 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env server/index.js",
     "init-admin": "node --env-file-if-exists=.env server/init-admin.js",
-    "test": "node --test settlement-core.test.js test/auth.test.js test/telegram.test.js test/attention.test.js test/chime.test.js test/golive.test.js test/production.test.js test/staffhelp.test.js test/deploy.test.js test/listener.test.js test/testcashout.test.js test/cashout-workflow.test.js test/cashout-announcements.test.js test/top-games.test.js test/venmo.test.js test/recovery.test.js",
-    "test:listener": "python -m unittest discover -s listener/tests -t listener"
+    "test": "node --test settlement-core.test.js test/auth.test.js test/telegram.test.js test/attention.test.js test/chime.test.js test/golive.test.js test/production.test.js test/staffhelp.test.js test/deploy.test.js test/listener.test.js test/testcashout.test.js test/cashout-workflow.test.js test/cashout-announcements.test.js test/top-games.test.js test/venmo.test.js test/recovery.test.js test/gmail.test.js test/gmail-chime.test.js test/gmail-activity.test.js test/gmail-cashin.test.js",
+    "test:listener": "python -m unittest discover -s listener/tests -t listener",
+    "gmail:worker": "node --env-file-if-exists=.env server/gmail/worker.js"
+  },
+  "dependencies": {
+    "imapflow": "2.15.3",
+    "libmime": "5.6.6",
+    "libqp": "3.0.2",
+    "mailauth": "8.2.5",
+    "parse5": "8.1.1"
   }
 }

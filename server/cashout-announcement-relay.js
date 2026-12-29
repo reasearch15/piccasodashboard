@@ -103,7 +103,7 @@ function saveCompletionEvent(db, cashout) {
   const payload = {
     eventId, source: 'automatic', reference: 'picasso:' + cashout.id,
     gameId: cashout.game_id, gameName: cashout.game_name, amountCents: cashout.amount_cents,
-    actor: 'telegram:' + cashout.completed_by_telegram_id, completed: true, occurredAt: cashout.completed_at,
+    actor: cashout.completed_via==='gmail_staff' ? 'picasso:'+cashout.completed_by_id : 'telegram:' + cashout.completed_by_telegram_id, completed: true, occurredAt: cashout.completed_at,
   };
   db.prepare("INSERT INTO cashout_announcement_events (event_id, cashout_id, payload, state, next_attempt_at, created_at) VALUES (?, ?, ?, 'pending', ?, ?)")
     .run(eventId, cashout.id, JSON.stringify(payload), Date.now(), cashout.completed_at);

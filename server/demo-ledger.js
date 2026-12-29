@@ -43,6 +43,8 @@ function seedRecords() {
 }
 
 const paymentFromRow = r => ({
+  ...(r.source==='adjustment' && {adjustment:true}),
+  ...(r.source === 'gmail' && { source:'gmail', gmailNickname:r.gmail_nickname }),
   id: r.id, method: r.method, name: r.name, amountCents: r.amount_cents, status: r.status,
   receivedAt: r.received_at, acceptedAt: r.accepted_at, acceptedById: r.accepted_by_id, acceptedBy: r.accepted_by, acceptOrder: r.accept_order,
   deletedAt: r.deleted_at, deletedById: r.deleted_by_id, deletedBy: r.deleted_by, recipient: r.recipient_tag,
@@ -55,6 +57,8 @@ function historyKey(p) {
 }
 
 const cashoutFromRow = r => ({
+  ...(r.completed_via==='adjustment' && {adjustment:true}),
+  ...(r.gmail_account_id && {source:'gmail',gmailNickname:r.gmail_nickname}),
   gameId: r.game_id, gameName: r.game_name,
   id: r.id, method: r.method, name: r.name, amountCents: r.amount_cents, status: r.status,
   createdAt: r.created_at, createdById: r.created_by_id, createdBy: r.created_by,
@@ -140,8 +144,8 @@ class DemoLedger {
   // balances, settlement eligibility or settlement records.
   state() {
     return {
-      payments: this.db.prepare('SELECT * FROM demo_payments').all().map(paymentFromRow),
-      cashouts: this.db.prepare('SELECT * FROM demo_cashouts WHERE is_test = 0').all().map(cashoutFromRow),
+      payments: this.db.prepare('SELECT * FROM demo_payments WHERE NOT EXISTS (SELECT 1 FROM duplicate_corrections WHERE kind=\'in\' AND original=demo_payments.id AND was_settled=0)').all().map(paymentFromRow),
+      cashouts: this.db.prepare('SELECT * FROM demo_cashouts WHERE is_test = 0 AND NOT EXISTS (SELECT 1 FROM duplicate_corrections WHERE kind=\'out\' AND original=demo_cashouts.id AND was_settled=0)').all().map(cashoutFromRow),
       settlements: this.db.prepare('SELECT record_json FROM demo_settlements ORDER BY seq').all().map(r => JSON.parse(r.record_json)),
     };
   }
@@ -149,6 +153,7 @@ class DemoLedger {
   // ---- views shared by staff and admin (no totals, no settlement records) --
   listPayments() {
     const s = this.state();
+    const corrected=new Set(this.db.prepare("SELECT original FROM duplicate_corrections WHERE kind='in'").all().map(r=>r.original));
     const explicit = this.explicitNotOurs();
     const countsByKey = new Map();
     for (const p of s.payments) {
@@ -163,8 +168,10 @@ class DemoLedger {
       countsByKey.set(key, counts);
     }
     return Core.sortPayments(s, s.payments.filter(p => p.status !== 'deleted')).map(p => ({
+      ...(corrected.has(p.id) && {corrected:true}), ...(p.adjustment && {adjustment:true}),
       id: p.id, method: p.method, name: p.name, amountCents: p.amountCents, status: p.status,
       receivedAt: p.receivedAt, acceptedAt: p.acceptedAt, acceptedById: p.acceptedById, acceptedBy: p.acceptedBy,
+      ...(p.source === 'gmail' && { source:'gmail', gmailNickname:p.gmailNickname }),
       settled: Core.isPaymentSettled(s, p),
       ...(p.status === 'pending' && { history: this.paymentHistory(countsByKey.get(historyKey(p))) }),
     }));
@@ -173,9 +180,12 @@ class DemoLedger {
   // Real and TEST cash-outs, for the Cash Out page only.
   listCashouts() {
     const s = this.state();
-    const all = this.db.prepare('SELECT * FROM demo_cashouts').all().map(cashoutFromRow);
+    const all = this.db.prepare("SELECT * FROM demo_cashouts WHERE NOT EXISTS (SELECT 1 FROM duplicate_corrections WHERE kind='out' AND original=demo_cashouts.id AND was_settled=0)").all().map(cashoutFromRow);
+    const corrected=new Set(this.db.prepare("SELECT original FROM duplicate_corrections WHERE kind='out'").all().map(r=>r.original));
     return all.map(o => ({
+      ...(corrected.has(o.id) && {corrected:true}), ...(o.adjustment && {adjustment:true}),
       id: o.id, method: o.method, name: o.name, amountCents: o.amountCents, status: o.status,
+      ...(o.source==='gmail' && {source:'gmail',gmailNickname:o.gmailNickname}),
       createdAt: o.createdAt, createdById: o.createdById, createdBy: o.createdBy, completedAt: o.completedAt,
       cancelledAt: o.cancelledAt, cancelledBy: o.cancelledBy,
       telegramRemoval: PUBLIC_REMOVAL[o.telegramDeleteStatus] ?? null,
@@ -252,7 +262,7 @@ class DemoLedger {
   // Simulates the external cash-out service completing a request (demo only).
   completeCashout(id, user) {
     const r = this.db.prepare(`UPDATE demo_cashouts SET status = 'done', completed_at = ?, completed_by_id = ?, completed_by = ?
-                               WHERE id = ? AND status = 'pending'`).run(new Date().toISOString(), user.id, user.username, id);
+                               WHERE id = ? AND status = 'pending' AND gmail_account_id IS NULL`).run(new Date().toISOString(), user.id, user.username, id);
     if (!r.changes) throw err(409, 'This cash-out is no longer pending.');
   }
 
@@ -264,7 +274,7 @@ class DemoLedger {
                                  delivery_status = CASE WHEN delivery_status IN ('queued', 'retrying', 'failed') THEN 'skipped' ELSE delivery_status END,
                                  telegram_delete_status = CASE WHEN telegram_message_id IS NOT NULL THEN 'pending' ELSE 'none' END,
                                  telegram_delete_attempts = 0, telegram_delete_next_at = ?
-                               WHERE id = ? AND status = 'pending'`).run(new Date().toISOString(), user.id, user.username, Date.now(), id);
+                               WHERE id = ? AND status = 'pending' AND gmail_account_id IS NULL`).run(new Date().toISOString(), user.id, user.username, Date.now(), id);
     if (!r.changes) throw err(409, 'Only pending cash-outs can be cancelled.');
   }
 
@@ -281,6 +291,23 @@ class DemoLedger {
         .run(id, method, name, amountCents, receivedAt, String(chatId), messageId, parserVersion, new Date().toISOString(), recipient);
       return { outcome: 'created', id };
     });
+  }
+
+  // Caller holds the same IMMEDIATE transaction as the forward cursor update.
+  insertGmailPayment(p, selectedBy = null) {
+    if (!this.db.isTransaction || p.method !== 'Chime' ||
+        p.queue !== 'payments' || p.source !== 'gmail' || p.authentication !== 'passed')
+      throw err(403,'Gmail cash-in requires an authenticated notification.');
+    if (this.db.prepare("SELECT 1 FROM demo_payments WHERE source='gmail' AND gmail_account_id=? AND gmail_message_id=?")
+        .get(p.accountId,p.messageId)) return null;
+    const id = this.nextId('in');
+    this.db.prepare(`INSERT INTO demo_payments
+      (id,method,name,amount_cents,status,received_at,source,created_at,gmail_account_id,gmail_message_id,
+       gmail_nickname,gmail_auth,gmail_selected_by)
+      VALUES(?,?,?,?,'pending',?,'gmail',?,?,?,?,?,?)`)
+      .run(id,p.method,p.name,p.amountCents,p.receivedAt,new Date().toISOString(),p.accountId,
+        p.messageId,p.nickname,p.authentication,selectedBy);
+    return id;
   }
 
   // A Telegram message is recorded at most once, as a payment OR an attention event.
@@ -367,7 +394,7 @@ class DemoLedger {
       const r = this.db.prepare(`UPDATE demo_cashouts SET status = 'done', completed_at = ?, completed_by_id = NULL, completed_by = ?,
                                    completed_via = 'telegram', completed_by_telegram_id = ?,
                                    message_sync_needed = 1, message_sync_attempts = 0, message_sync_next_at = ?
-                                 WHERE id = ? AND status = 'pending'`).run(new Date().toISOString(), displayName, String(telegramUserId), Date.now(), id);
+                                 WHERE id = ? AND status = 'pending' AND gmail_account_id IS NULL`).run(new Date().toISOString(), displayName, String(telegramUserId), Date.now(), id);
       if (r.changes === 1 && this.mode === 'production') {
         saveCompletionEvent(this.db, this.db.prepare('SELECT * FROM demo_cashouts WHERE id = ?').get(id));
       }
@@ -415,7 +442,7 @@ class DemoLedger {
     const token = crypto.randomBytes(16).toString('hex');
     const r = this.db.prepare(`UPDATE demo_cashouts SET delivery_status = 'queued', delivery_attempts = 0,
                                  delivery_next_at = ?, callback_token = ?
-                               WHERE id = ? AND status = 'pending' AND is_test = 0 AND delivery_status = 'not_required'
+                               WHERE id = ? AND status = 'pending' AND is_test = 0 AND gmail_account_id IS NULL AND delivery_status = 'not_required'
                                  AND telegram_chat_id IS NULL AND telegram_message_id IS NULL AND callback_token IS NULL`)
       .run(Date.now(), token, id);
     if (!r.changes) throw err(409, 'Only an undelivered pending cash-out created while Telegram was off can be queued.');

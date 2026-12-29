@@ -14,7 +14,8 @@ function authorizedRanking(req, token) {
 // Scan once, newest first. Each completion is counted once, including exact lower boundaries.
 function rankGames(db, at, maxHours) {
   const rows = db.prepare(`SELECT game_id, completed_at FROM demo_cashouts
-    WHERE status='done' AND is_test=0 AND cancelled_at IS NULL AND completed_via='telegram'
+    WHERE status='done' AND is_test=0 AND cancelled_at IS NULL AND completed_via IN ('telegram','gmail_staff')
+      AND NOT EXISTS (SELECT 1 FROM duplicate_corrections WHERE kind='out' AND original=demo_cashouts.id)
     AND completed_at >= ? AND completed_at < ? AND completed_at >= created_at
     AND game_id IS NOT NULL ORDER BY completed_at DESC`)
     .all(new Date(at - maxHours * HOUR).toISOString(), new Date(at).toISOString());

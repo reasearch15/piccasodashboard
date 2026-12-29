@@ -11,9 +11,10 @@ const { initAdmin } = require('../server/accounts');
 const randomPassword = () => crypto.randomBytes(18).toString('base64url');
 
 // Pass { dataDir, adminPassword } to restart on an existing data directory.
-async function startServer(env = {}, reuse = null) {
+async function startServer(env = {}, reuse = null, gmailFactory = null) {
   const dataDir = reuse?.dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'picasso-test-'));
   const config = loadConfig({ PICASSO_DATA_DIR: dataDir, PICASSO_PORT: '0', PICASSO_LOG_REQUESTS: 'false', ...env });
+  if (gmailFactory) config.gmail.factory = gmailFactory;
   const app = createApp(config);
   const adminPassword = reuse?.adminPassword ?? randomPassword();
   if (!reuse) await initAdmin(app.accounts, config.adminUsername, adminPassword);

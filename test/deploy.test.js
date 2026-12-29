@@ -65,7 +65,7 @@ function makeInstall({ v2Change = 'touch' } = {}) {
   // Repository contents: the real deploy scripts and server code.
   copy(path.join(ROOT, 'deploy.sh'), path.join(work, 'deploy.sh'));
   copy(path.join(ROOT, 'deploy', 'backup.sh'), path.join(work, 'deploy', 'backup.sh'));
-  copy(path.join(ROOT, 'package.json'), path.join(work, 'package.json'));
+  for (const file of ['package.json', 'package-lock.json']) copy(path.join(ROOT, file), path.join(work, file));
   copy(path.join(ROOT, 'settlement-core.js'), path.join(work, 'settlement-core.js'));
   copyDir(path.join(ROOT, 'server'), path.join(work, 'server'));
   fs.writeFileSync(path.join(work, '.gitattributes'), '* text=auto eol=lf\n');
@@ -289,7 +289,7 @@ describe('deploy.sh', { skip: !BASH && 'bash not available' }, () => {
   it('dependency installation failure: code restored, nothing restarted', () => {
     const t = makeInstall();
     try {
-      // v3 introduces a lockfile; npm (mock) fails.
+      // v3 changes the lockfile; npm (mock) fails.
       const work = t.p('work');
       fs.writeFileSync(path.join(work, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
       sh(work, 'git -c user.name=T -c user.email=t@e.invalid add -A && git -c user.name=T -c user.email=t@e.invalid commit -qm v3 && git push -q origin main');

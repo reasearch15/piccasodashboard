@@ -1,0 +1,568 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { generateKeyPairSync } = require('node:crypto');
+const { dkimSign, sealMessage } = require('mailauth');
+const qp = require('libqp');
+
+// Offline synthetic signing authority. The application sees only mocked TXT answers.
+const { DatabaseSync }=require('node:sqlite');
+const { AUTH_MIGRATIONS }=require('../server/db');
+const { keyStore, KeyError, nameFor, txtAnswer }=require('../server/gmail/signing-keys');
+const trust = {};
+function memory() {
+  const db=new DatabaseSync(':memory:');
+  for (const sql of AUTH_MIGRATIONS) db.exec(sql);
+  return db;
+}
+const dns=async name=>({record:trust[name.replace(/^[^.]+/,'synthetic')],ttl:300});
+const keys=keyStore(memory(),{dns});
+const signers = {};
+for (const domain of ['chime.com','google.com']) {
+  const { privateKey, publicKey } = generateKeyPairSync('rsa',{modulusLength:2048});
+  signers[domain] = { signingDomain:domain, selector:'synthetic',
+    privateKey:privateKey.export({format:'pem',type:'pkcs8'}) };
+  trust['synthetic._domainkey.'+domain] = 'p='+publicKey.export({format:'der',type:'spki'}).toString('base64');
+}
+const { inspect } = require('../server/gmail/parsers');
+const { fixture, inbox, message } = require('./mock-gmail');
+const { createWorker } = require('../server/gmail/worker');
+const account = {id:'synthetic',email:inbox().email,cashin:true,cashout:true};
+const subject = {
+  cashin:'Zoë X. just sent you money 💸',
+  cashout:'You sent money. 💸',
+  request:'Zoë X. is requesting $12.34'
+};
+const headlines = {
+  cashin:'The funds are in your Chime account and available for immediate use. You just got paid! Test, you just received $12.34 from Zoë X. for 🍀. The funds are in your Chime account and available to use right away.',
+  cashout:'You just sent $12.34 for "🍀" to Zoë X. Way to pay! Hi Test, you just sent $12.34 for "🍀" to Zoë X. You can view details about this transaction in the Chime app.',
+  request:'Zoë X. is requesting $12.34 Zoë X. just requested $12.34 for "🍀".'
+};
+function part(value,encoding) {
+  const data=Buffer.from(value);
+  return encoding==='base64' ? data.toString('base64') : qp.encode(data);
+}
+async function synthetic(kind,options={}) {
+  const chimeSigner=options.chimeSigner||signers['chime.com'];
+  const arcSigner=options.arcSigner||signers['google.com'];
+  const title=options.subject ?? subject[kind];
+  const headline=options.headline ?? headlines[kind];
+  const tail=' View in Chime app '+(kind==='request'?'This request will expire in 14 days if it’s not fulfilled.':'')+(options.tail||'');
+  const encoding=kind==='request'?'quoted-printable':'base64';
+  const html='<html><body><p>'+(options.html ?? headline).replaceAll('ë','&euml;')+'</p>'+tail+'</body></html>';
+  const raw=[
+    'From: '+(options.from || 'Chime <alerts@account.chime.com>'),
+    'Reply-To: noreply@chime.com','To: '+account.email,
+    'Subject: =?UTF-8?B?'+Buffer.from(title).toString('base64')+'?=',
+    'MIME-Version: 1.0','Content-Type: multipart/alternative; boundary="sample"',
+    'Message-ID: <synthetic@email.amazonses.com>','Date: Thu, 01 Jan 2026 00:00:00 +0000','',
+    '--sample','Content-Type: text/plain; charset=UTF-8','Content-Transfer-Encoding: '+encoding,'',
+    options.invalid ?? part(headline+tail,encoding),
+    '--sample','Content-Type: text/html; charset=UTF-8','Content-Transfer-Encoding: quoted-printable','',
+    part(html,'quoted-printable'),options.close ?? '--sample--',''
+  ].join('\r\n');
+  const signed=await dkimSign(raw,{canonicalization:'relaxed/simple',algorithm:'rsa-sha256',
+    headerList:'From:Reply-To:To:Subject:MIME-Version:Content-Type:Message-ID:Date',
+    signatureData:[chimeSigner]});
+  assert.equal(signed.errors.length,0);
+  const prefix=signed.signatures.match(/;\s*b=([a-z0-9+/]{8})/i)[1];
+  const authResults='mx.google.com; dkim='+(options.dkim||'pass')+' header.i=@chime.com header.s='+chimeSigner.selector+' header.b="'+prefix+
+    '"; spf=pass smtp.mailfrom=sample@ses.chime.com; dmarc='+(options.dmarc||'pass')+' header.from='+(options.domain||'chime.com');
+  const body=['Return-Path: <sample@ses.chime.com>','Received: from example.smtp-out.amazonses.com (test) by mx.google.com with ESMTPS id test',
+    'Received-SPF: pass (google.com: sample)','Authentication-Results: '+authResults,signed.signatures+raw].join('\r\n');
+  const seal=await sealMessage(body,{...arcSigner,authResults,cv:'none'});
+  return Buffer.from('Delivered-To: '+account.email+'\r\n'+seal.toString()+body);
+}
+const read = (raw,a=account)=>inspect(raw,a,undefined,'9876543210987654321',keys);
+function closed(r) {
+  assert.ok(['suspicious','malformed','unsupported'].includes(r.outcome),r.outcome);
+  assert.equal(r.candidate,undefined);
+}
+
+test('signed Chime alternatives agree, Unicode and HTML entities decode, identity stays exact',async()=>{
+  for (const direction of ['cashin','cashout']) {
+    const raw=await synthetic(direction);
+    const result=await read(raw);
+    assert.equal(result.outcome,'shadow');
+    assert.deepEqual(result.candidate,{
+      provider:'Chime',direction,amountCents:1234,currency:'USD',accountId:'synthetic',
+      gmailMessageId:'9876543210987654321', [direction==='cashin'?'sender':'recipient']:'Zoë X.',
+      notificationAt:'2026-01-01T00:00:00.000Z',reference:null,occurredAt:null,status:'completed'
+    });
+    assert.deepEqual(await read(raw,{...account,[direction]:false}),{outcome:'direction_disabled'});
+  }
+});
+
+test('blank and punctuation-only memos retain the amount and counterparty',async()=>{
+  for(const memo of ['','.']) {
+    const r=await read(await synthetic('cashin',{headline:headlines.cashin.replace('🍀',memo)}));
+    assert.equal(r.candidate.amountCents,1234);
+  }
+});
+
+test('payment requests never produce candidates, including swapped subjects and mixed alternatives',async()=>{
+  const original=await synthetic('request');
+  for (const switches of [{},{cashin:false},{cashout:false},{cashin:false,cashout:false}])
+    assert.deepEqual(await read(original,{...account,...switches}),{outcome:'request'});
+  for(const direction of ['cashin','cashout']){
+    closed(await read(await synthetic('request',{subject:subject[direction]})));
+    closed(await read(await synthetic(direction,{subject:subject.request})));
+    closed(await read(await synthetic(direction,{html:headlines.request})));
+    closed(await read(await synthetic(direction,{tail:' Payment request'})));
+    closed(await read(await synthetic('request',{headline:headlines[direction],subject:subject[direction]})));
+  }
+});
+
+test('ignore claimed sender and injected results without valid sealed, aligned authentication',async()=>{
+  const raw=await synthetic('cashin');
+  for(const extra of ['Authentication-Results: mx.google.com; dkim=pass header.i=@chime.com',
+    'From: Chime <alerts@account.chime.com>', 'Subject: You sent money.',
+    'ARC-Authentication-Results: i=1; mx.google.com; dmarc=pass header.from=chime.com'])
+    closed(await read(Buffer.concat([Buffer.from(extra+'\r\n'),raw])));
+  for(const opts of [{from:'Chime <alerts@example.invalid>'},{dmarc:'fail'},{domain:'example.invalid'},{dkim:'fail'}])
+    closed(await read(await synthetic('cashin',opts)));
+  closed(await read(raw,{...account,email:'other@example.invalid'}));
+  for (const [pattern,replacement] of [
+    [/ARC-Seal:/,'Ignored:'],[/ARC-Message-Signature:/,'Ignored:'],[/DKIM-Signature:/,'Ignored:'],
+    [/s=synthetic;/g,'s=other;'],[/d=google.com;/g,'d=example.invalid;'],
+    [/header\.from=chime\.com/g,'header.from=other.com'],[/12\.34/g,'98.76']
+  ]) {
+    const changed=Buffer.from(raw.toString().replace(pattern,replacement));
+    assert.notDeepEqual(changed,raw);
+    closed(await read(changed));
+  }
+});
+
+test('signed conflicting directions, amounts, recipients and subject names fail closed',async()=>{
+  for(const options of [
+    {subject:subject.cashout},{subject:subject.cashin.replace('Zoë','Example')},
+    {html:headlines.cashin.replace('12.34','12.35')},{html:headlines.cashout},
+    {tail:' Another $99.99'},{html:headlines.cashin.replace('Zoë','Example')}
+  ]) closed(await read(await synthetic('cashin',options)));
+  for(const headline of [headlines.cashout.replace('12.34','12.35'),headlines.cashout.replace('Zoë','Other')])
+    closed(await read(await synthetic('cashout',{headline})));
+});
+
+test('no zero, imprecise, oversized, negative, ambiguous or non-dollar amounts',async()=>{
+  for (const amount of ['$0.00','$-1.00','$1.0','$1.234','$1e2','$01.00','$21474836.48','€12.34','USD 12.34'])
+    closed(await read(await synthetic('cashin',{headline:headlines.cashin.replace('$12.34',amount)})));
+});
+
+test('malformed boundaries, missing bodies, bad transfer encodings and invalid UTF-8',async()=>{
+  for(const options of [{close:''},{close:'--sample\n--sample--'},{invalid:'!bad!'},{invalid:'/w=='},{invalid:''}])
+    closed(await read(await synthetic('cashin',options)));
+  closed(await read(await synthetic('request',{invalid:'broken=ZZ'})));
+  closed(await read(Buffer.from('From: Chime <alerts@account.chime.com>\r\n\r\nbad')));
+});
+
+test('unknown, unsettled or reversed messages never indicate success',async()=>{
+  for (const state of ['pending','processing','failed','cancelled','canceled','reversed','refunded','declined','not sent','returned']) {
+    closed(await read(await synthetic('cashout',{tail:' '+state})));
+    closed(await read(await synthetic('cashin',{subject:'Payment '+state})));
+  }
+  closed(await read(await synthetic('cashin',{headline:'Zoë X. $12.34'})));
+});
+
+test('concurrent sync and repeated label observations persist one shadow per ID and metadata only for request',async t=>{
+  const {srv,db,worker,boxes,add}=await fixture(dns);
+  t.after(()=>srv.close());
+  const snapshot=()=>['demo_payments','demo_cashouts','demo_settlements','telegram_events','cashout_announcement_events','payment_decisions']
+    .map(table=>srv.ledger.db.prepare('SELECT * FROM '+table).all());
+  const before=snapshot();
+  const items=[];
+  for(const kind of ['cashin','cashout','request']){
+    const source=await synthetic(kind);
+    for(let n=0;n<2;n++) items.push({...message(items.length+1,kind),source});
+  }
+  boxes.set(account.email,{items});
+  await add();
+  await Promise.all([worker.tick(),createWorker(db,srv.config.gmail).tick()]);
+  db.exec('UPDATE gmail_accounts SET checkpoint=0,due=0');
+  await createWorker(db,srv.config.gmail).tick();
+  const rows=db.prepare('SELECT outcome,candidate FROM gmail_messages ORDER BY uid').all();
+  assert.deepEqual(rows.map(r=>r.outcome),['shadow','shadow','request']);
+  assert.equal(rows[2].candidate,null);
+  assert.equal(JSON.parse(rows[1].candidate).gameId,undefined);
+  assert.deepEqual(snapshot(),before);
+});
+
+const withKeys=(raw,store)=>inspect(raw,account,undefined,'101',store);
+function rotate(domain,selector) {
+  const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+  return { signer:{signingDomain:domain,selector,privateKey:privateKey.export({format:'pem',type:'pkcs8'})},
+    record:'v=DKIM1; k=rsa; p='+publicKey.export({format:'der',type:'spki'}).toString('base64') };
+}
+
+test('new Chime and Google selectors and same-selector key replacement work without a restart',async()=>{
+  const db=memory(),records={...trust}, queries=[];
+  const store=keyStore(db,{dns:async name=>{queries.push(name);return {record:records[name],ttl:600};}});
+  const old=await synthetic('cashin');
+  assert.equal((await withKeys(old,store)).outcome,'shadow');
+  const c=rotate('chime.com','next-2'), g=rotate('google.com','arc-2030');
+  records[nameFor('chime.com','next-2')]=c.record;
+  records[nameFor('google.com','arc-2030')]=g.record;
+  const fresh=await synthetic('cashout',{chimeSigner:c.signer,arcSigner:g.signer});
+  assert.equal((await withKeys(fresh,store)).outcome,'shadow');
+  assert.equal(queries.length,4);
+  const changed=rotate('chime.com','next-2');
+  records[nameFor('chime.com','next-2')]=changed.record;
+  const replaced=await synthetic('cashout',{chimeSigner:changed.signer,arcSigner:g.signer});
+  assert.equal((await withKeys(replaced,store)).outcome,'shadow');
+  assert.equal((await withKeys(fresh,store)).outcome,'suspicious');
+  assert.equal(db.prepare('SELECT discoveries FROM gmail_key_health').get().discoveries,4);
+});
+
+test('untrusted domains and malformed selectors never reach DNS',async()=>{
+  let calls=0;
+  const store=keyStore(memory(),{dns:async()=>{calls++;throw new Error();}});
+  const raw=(await synthetic('cashin')).toString();
+  for (const [find,replace] of [['d=chime.com','d=other.invalid'],['d=google.com','d=google.com.invalid'],
+    ['s=synthetic;','s=foo.bar;'],['s=synthetic;','s=-bad;'],['s=synthetic;','s=bad/name;']])
+    closed(await withKeys(Buffer.from(raw.replace(find,replace)),store));
+  for(const selector of ['.','-', 'foo%23','a'.repeat(64),'a b','a@b','а']) assert.throws(()=>nameFor('chime.com',selector));
+  assert.throws(()=>nameFor('other.example','abc'));
+  assert.equal(calls,0);
+});
+
+test('TXT answers require an exact question, single record and bounded alias TTL',()=>{
+  const name=nameFor('chime.com','one');
+  const p={Question:[{name:name+'.',type:16}],Status:0,Answer:[
+    {name,type:5,TTL:40,data:'alias.example.'},{name:'alias.example.',type:16,TTL:90,data:'"p=ab" "cd"'}]};
+  assert.deepEqual(txtAnswer(name,p),{record:'p=abcd',ttl:40});
+  assert.throws(()=>txtAnswer('other',p));
+  assert.throws(()=>txtAnswer(name,{...p,TC:true}));
+  assert.throws(()=>txtAnswer(name,{...p,Status:3}),/missing_key/);
+  assert.throws(()=>txtAnswer(name,{...p,Answer:[]}),/missing_key/);
+  assert.throws(()=>txtAnswer(name,{...p,Answer:[...p.Answer,p.Answer[1]]}),/malformed_key/);
+});
+
+test('coalesced lookups, cross-worker leases, restart, TTL cap and expiration',async()=>{
+  let calls=0,t=100000;
+  const db=memory(),options={now:()=>t,dns:async name=>{calls++;return {...await dns(name),ttl:99999};}};
+  const a=keyStore(db,options),b=keyStore(db,options);
+  const jobs=Array.from({length:12},()=>a.read('google.com','one'));
+  await assert.rejects(b.read('google.com','one'),/refresh_busy/);
+  await Promise.all(jobs);
+  await b.read('google.com','one');
+  assert.equal(calls,1);
+  t+=3600001;
+  await keyStore(db,options).read('google.com','one');
+  assert.equal(calls,2);
+  const zero=keyStore(db,{now:()=>t,dns:async name=>{calls++;return {...await dns(name),ttl:0};}});
+  await zero.read('google.com','zero');
+  await zero.read('google.com','zero');
+  assert.equal(calls,4);
+});
+
+test('outage and timeout are transient, unavailable keys quarantine, invalid signatures reject',async()=>{
+  const raw=await synthetic('cashin');
+  for(const reason of ['dns_failure','dns_timeout','missing_key']) {
+    let calls=0;
+    const store=keyStore(memory(),{timeout:8,dns:async name=>{
+      if(name.endsWith('google.com')) return dns(name);
+      calls++;
+      if(reason==='dns_timeout') return new Promise(()=>{});
+      throw new KeyError(reason);
+    }});
+    assert.deepEqual(await withKeys(raw,store),{outcome:'quarantine',reason});
+    assert.equal(calls,reason==='missing_key'?1:2);
+  }
+  const changed=Buffer.from(raw.toString().replace('Subject: ','Subject: altered '));
+  assert.deepEqual(await withKeys(changed,keyStore(memory(),{dns})),{outcome:'suspicious',reason:'invalid_signature'});
+});
+
+test('malformed and revoked keys never yield a shadow candidate',async()=>{
+  const raw=await synthetic('cashin');
+  for(const record of ['p=', 'v=DKIM1; p=;', 'p=invalid', 'k=rsa; p=abc; p=abc','k=ed25519; p=abcd']) {
+    const store=keyStore(memory(),{dns:async n=>n.endsWith('chime.com')?{record,ttl:120}:dns(n)});
+    const result=await withKeys(raw,store);
+    closed(result);
+    assert.equal(result.reason,/p=;?$/.test(record)?'revoked':'malformed_key');
+  }
+});
+
+test('expired key revocation fences in-flight results and prevents resurrection after restart',async()=>{
+  let t=100000,revoked=false;
+  const db=memory(),options={now:()=>t,dns:async name=>revoked && name.endsWith('chime.com')?
+    {record:'v=DKIM1; p=',ttl:60}:{...await dns(name),ttl:1}};
+  const raw=await synthetic('cashin');
+  const first=await withKeys(raw,keyStore(db,options));
+  assert.equal(first.outcome,'shadow');
+  t+=1500; revoked=true;
+  assert.equal((await withKeys(raw,keyStore(db,options))).reason,'revoked');
+  assert.throws(()=>first.checkKeys(),/revoked/);
+  t+=61000; revoked=false;
+  assert.equal((await withKeys(raw,keyStore(db,options))).reason,'revoked');
+});
+
+test('lookup budget is shared across worker instances',async()=>{
+  const db=memory(),store=keyStore(db,{dns});
+  for(let i=0;i<60;i++) await store.read('chime.com','s'+i);
+  await assert.rejects(keyStore(db,{dns}).read('chime.com','overflow'),/rate_limit/);
+});
+
+const retryPath='/api/gmail/verification/retry';
+const {base}=require('./mock-gmail');
+async function interrupted(t, kinds=['cashin']) {
+  let offline=true;
+  const resolve=async name=>{
+    if (offline) throw new KeyError('missing_key');
+    return dns(name);
+  };
+  const f=await fixture(resolve);
+  const {srv,worker,boxes,add,db}=f;
+  t.after(async()=>{ if (srv.server.listening) await srv.close(); });
+  const id=await add();
+  const items=await Promise.all(kinds.map(async (kind,i)=>({...message(i+1),source:await synthetic(kind)})));
+  boxes.set(account.email,{items});
+  const snapshot=()=>['demo_payments','demo_cashouts','demo_settlements','telegram_events','cashout_announcement_events','payment_decisions']
+    .map(table=>srv.ledger.db.prepare('SELECT * FROM '+table).all());
+  const before=snapshot();
+  await worker.tick();
+  assert.equal(db.prepare('SELECT count(*) n FROM gmail_quarantine').get().n,kinds.length);
+  assert.deepEqual(snapshot(),before);
+  return {...f,id,resolve,online(){offline=false;},snapshot,before};
+}
+
+test('encrypted MIME survives restart, bounded backoff, automatic recovery and duplicate-free replay',async t=>{
+  const f=await interrupted(t);
+  const {db,srv,env,factory}=f;
+  const q=db.prepare('SELECT * FROM gmail_quarantine').get();
+  assert.equal(q.reason,'missing_key');
+  assert.ok(!Buffer.from(q.ciphertext).includes('Delivered-To'));
+  assert.equal(db.prepare('SELECT candidate FROM gmail_messages').get().candidate,null);
+  assert.equal(db.prepare('SELECT checkpoint FROM gmail_accounts').get().checkpoint,1);
+  db.exec('UPDATE gmail_quarantine SET due=0');
+  await f.worker.tick();
+  const second=db.prepare('SELECT * FROM gmail_quarantine').get();
+  assert.equal(second.attempts,1);
+  assert.ok(second.due>=Date.now()+59000);
+  db.exec("UPDATE gmail_quarantine SET due=0,lease='crashed',lease_until=1; UPDATE gmail_key_cache SET expires=0");
+  await srv.close({keep:true});
+  f.online();
+  const again=await require('./helpers').startServer(env,srv,factory);
+  t.after(()=>again.close());
+  const fresh=again.accounts.db;
+  const make=()=>createWorker(fresh,{...again.config.gmail,dns:f.resolve});
+  await Promise.all([make().tick(),make().tick()]);
+  assert.equal(fresh.prepare('SELECT count(*) n FROM gmail_quarantine').get().n,0);
+  assert.ok(fresh.prepare('SELECT last_recovery FROM gmail_key_health').get().last_recovery);
+  fresh.exec('UPDATE gmail_accounts SET checkpoint=0,due=0');
+  await make().tick();
+  const rows=fresh.prepare('SELECT * FROM gmail_messages').all();
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].outcome,'shadow');
+  assert.equal(JSON.parse(rows[0].candidate).amountCents,1234);
+});
+
+test('admin metrics and manual queue recovery keep requests nonfinancial and do not refetch mail',async t=>{
+  const f=await interrupted(t,['request','cashout']);
+  const summary=async()=>(await f.admin.get(base)).json.verification;
+  const initial=await summary();
+  assert.equal(initial.pending,2);
+  assert.equal(initial.quarantined,2);
+  assert.ok(initial.nextRetry && initial.failures && initial.unknown);
+  assert.doesNotMatch(JSON.stringify(initial),/Delivered-To|BEGIN PUBLIC|example.invalid|Zoë|synthetic/);
+  f.online();
+  const count=f.commands.length;
+  assert.equal((await f.admin.post(retryPath)).json.queued,2);
+  await f.worker.tick(); await f.worker.tick();
+  assert.equal(f.commands.length,count);
+  const health=await summary();
+  assert.equal(health.pending,0);
+  assert.ok(health.lastRecovery && health.lastRefresh);
+  assert.equal(health.nextRetry,null);
+  const rows=f.db.prepare('SELECT * FROM gmail_messages ORDER BY uid').all();
+  assert.deepEqual(rows.map(r=>r.outcome),['request','shadow']);
+  assert.equal(rows[0].candidate,null);
+  assert.deepEqual(f.snapshot(),f.before);
+  assert.ok(f.db.prepare("SELECT 1 FROM audit_log WHERE action='gmail_verification_retry'").get());
+});
+
+test('tampering, disabled mailbox, expiry and removal never promote quarantine',async t=>{
+  const f=await interrupted(t,['cashout','cashin']);
+  f.online();
+  f.db.exec('UPDATE gmail_quarantine SET tag=zeroblob(16), due=0');
+  await f.worker.tick();
+  assert.equal(f.db.prepare("SELECT count(*) n FROM gmail_quarantine WHERE reason='decryption_error'").get().n,1);
+  await f.admin.post(base+'/'+f.id+'/edit',{enabled:false});
+  assert.equal((await f.admin.post(retryPath)).json.queued,0);
+  f.db.exec("UPDATE gmail_quarantine SET expires=0 WHERE message_id='1'");
+  await f.worker.tick();
+  assert.equal(f.db.prepare("SELECT verification_reason FROM gmail_messages WHERE message_id='1'").get().verification_reason,'retention_expired');
+  await f.admin.post(base+'/'+f.id+'/remove');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_quarantine').get().n,0);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_messages WHERE candidate IS NOT NULL').get().n,0);
+  assert.deepEqual(f.snapshot(),f.before);
+});
+
+test('retry cap and storage ceiling are terminal and erase encrypted copies',async t=>{
+  const f=await interrupted(t);
+  f.db.exec('UPDATE gmail_quarantine SET due=0,attempts=23');
+  await f.worker.tick();
+  assert.equal(f.db.prepare('SELECT verification_reason FROM gmail_messages').get().verification_reason,'retry_limit');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_quarantine').get().n,0);
+  const {retain}=require('../server/gmail/quarantine').recovery(f.db,f.srv.config.gmail,keys);
+  const a=f.db.prepare('SELECT * FROM gmail_accounts').get();
+  for(let i=2;i<=258;i++) {
+    f.db.prepare("INSERT INTO gmail_messages(account_id,message_id,folder,validity,uid,received_at,detected_at,outcome) VALUES(?,?,'INBOX','1',?,1,1,'quarantine')").run(a.id,String(i),i);
+    retain(a,String(i),Buffer.from('temporary'),'missing_key');
+  }
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_quarantine').get().n,256);
+  assert.equal(f.db.prepare("SELECT verification_reason FROM gmail_messages WHERE message_id='258'").get().verification_reason,'storage_limit');
+});
+
+test('auth v2 upgrade preserves encrypted credentials, checkpoint and previous message identity',t=>{
+  const fs=require('node:fs'),path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'picasso-keys-test-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:5}));
+  const old=new DatabaseSync(path.join(dir,'auth.db'));
+  for (const sql of AUTH_MIGRATIONS.slice(0,2)) old.exec(sql);
+  old.exec(`CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,applied_at TEXT NOT NULL);
+    INSERT INTO schema_migrations VALUES (1,'old'),(2,'old');
+    INSERT INTO gmail_accounts(id,nickname,mailbox_key,enabled,cashin,cashout,start_at,checkpoint) VALUES('a','demo','m',1,1,1,1,77);
+    INSERT INTO gmail_credentials VALUES('a',randomblob(12),randomblob(16),randomblob(16));
+    INSERT INTO gmail_messages(account_id,message_id,folder,validity,uid,received_at,detected_at,outcome)
+      VALUES('a','saved','INBOX','1',77,1,1,'request');`);
+  const saved=old.prepare('SELECT * FROM gmail_credentials').get();
+  old.close();
+  const upgraded=require('../server/db').openAuthDb(dir);
+  try {
+    assert.deepEqual(upgraded.prepare('SELECT * FROM gmail_credentials').get(),saved);
+    assert.equal(upgraded.prepare('SELECT checkpoint FROM gmail_accounts').get().checkpoint,77);
+    assert.equal(upgraded.prepare('SELECT message_id FROM gmail_messages').get().message_id,'saved');
+    assert.deepEqual(upgraded.prepare('PRAGMA foreign_key_check').all(),[]);
+  } finally { upgraded.close(); }
+});
+
+test('only signed incoming Chime mail reaches DEMO selection, no amount supplied by client',async t=>{
+  const f=await fixture(dns,{PICASSO_DEMO_GMAIL_CASHIN:'selected'});
+  t.after(()=>f.srv.close());
+  await f.add();
+  const items=await Promise.all(['cashin','request','cashout'].map(async(kind,i)=>({
+    ...message(i+1),source:await synthetic(kind)
+  })));
+  f.boxes.set(account.email,{items});
+  await f.worker.tick();
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_cashin_ready').get().n,1);
+  const rows=(await f.admin.post('/api/gmail/activity',{from:0})).json.changes;
+  assert.equal(rows.length,3);
+  const candidates=rows.filter(r=>r.projection?.ticket);
+  assert.equal(candidates.length,1);
+  const sql=f.srv.ledger.db.prepare("SELECT * FROM demo_payments WHERE source='gmail'");
+  assert.equal(sql.all().length,0);
+  const res=await f.admin.post('/api/gmail/cashin/select',{ticket:candidates[0].projection.ticket,amountCents:1});
+  assert.equal(res.status,201,res.text);
+  const p=sql.get();
+  assert.equal(p.amount_cents,1234);
+  assert.equal(p.gmail_auth,'passed');
+  assert.equal(p.received_at,'2026-01-01T00:00:00.000Z');
+  assert.equal(p.status,'pending');
+});
+
+const liveEnv={PICASSO_LEDGER_MODE:'production',PICASSO_PAYMENT_START_AT:'2026-01-01T00:00:00Z',PICASSO_GMAIL_PRODUCTION:'true'};
+test('production signed intake, Gmail payout isolation, competing accepts, Atlas and settled compensation',async t=>{
+  const {startServer,randomPassword}=require('./helpers');
+  const f=await fixture(dns,liveEnv);
+  let srv=f.srv;
+  t.after(()=>srv.close());
+  const {db,worker,boxes,add}=f;
+  await add();
+  await add('West');
+  boxes.set(inbox('West').email,{error:'auth'});
+  const items=await Promise.all(['cashin','cashout','request','cashout','cashin'].map(async(kind,i)=>({
+    ...message(i+1),source:await synthetic(kind)
+  })));
+  items.push({...message(6),source:items[0].source,internalDate:new Date('2025-12-31T23:59:59Z')});
+  boxes.set(account.email,{items});
+  await worker.tick();
+  assert.equal(db.prepare('SELECT count(*) n FROM gmail_cashin_ready').get().n,4);
+  await srv.close({keep:true});
+  srv=await startServer(f.env,srv,f.factory);
+  const admin=srv.client();
+  await admin.login(srv.adminUsername,srv.adminPassword);
+  assert.equal((await admin.post('/api/gmail/cashin/select',{})).status,404);
+  const staff=async username=>{
+    const password=randomPassword(),client=srv.client();
+    await admin.post('/api/staff',{username,password});
+    await client.login(username,password);
+    return client;
+  };
+  const a=await staff('one.staff'),b=await staff('two.staff');
+  const ledger=srv.ledger,sql=ledger.db;
+  assert.equal(ledger.listPayments().length,2);
+  const [p,q]=ledger.listPayments();
+  const [o,z]=ledger.listCashouts();
+  assert.equal(ledger.listCashouts().length,2);
+  assert.equal(o.source,'gmail');
+  assert.equal(o.gmailNickname,'North');
+  assert.equal(o.gameId,null);
+  assert.equal(o.createdAt,'2026-01-01T00:00:00.000Z');
+  assert.equal(ledger.calculations().Chime.running,0);
+  assert.throws(()=>ledger.queueHistoricalDelivery(o.id));
+  assert.equal(ledger.completeCashoutFromTelegram(o.id,{telegramUserId:1,displayName:'demo'}),false);
+  assert.throws(()=>ledger.cancelCashout(o.id,{id:'a',username:'user'}));
+  const route='/api/cashouts/'+o.id+'/gmail-';
+  const accept=route+'accept',game={gameId:'juwa'};
+  assert.equal((await a.post(accept,{})).status,400);
+  assert.equal((await b.post(accept,{gameId:'invalid'})).status,400);
+  assert.equal((await a.post(route+'reject')).status,204);
+  assert.equal((await b.post(route+'restore')).status,403);
+  assert.equal((await admin.post(route+'restore')).status,204);
+  const events=()=>sql.prepare('SELECT * FROM cashout_announcement_events').all();
+  assert.equal(events().length,0);
+  const race=await Promise.all([a.post(accept,game),b.post(accept,game)]);
+  assert.deepEqual(race.map(x=>x.status).sort(),[204,409]);
+  assert.equal(events().length,1);
+  const payload=JSON.parse(events()[0].payload);
+  assert.equal(payload.gameId,'juwa');
+  assert.equal(payload.reference,'picasso:'+o.id);
+  assert.equal(payload.source,'automatic');
+  assert.doesNotMatch(events()[0].payload,/gmail|North|Zoë/i);
+  assert.equal(sql.prepare('SELECT count(*) n FROM gmail_decisions').get().n,3);
+  assert.equal(ledger.calculations().Chime.running,-1234);
+  assert.equal((await b.post('/api/payments/'+p.id+'/accept')).status,204);
+  assert.equal(ledger.calculations().Chime.running,0);
+  assert.ok((await admin.post('/api/settlements',{paymentId:p.id})).status<300);
+  const snapshot=ledger.state().settlements;
+  assert.equal(snapshot[0].netCents,0);
+  const reason='Confirmed duplicate on other source';
+  const correct='/api/corrections/in/'+p.id;
+  const body={reason,effect:-1234,settled:true};
+  assert.equal((await b.post(correct,body)).status,403);
+  assert.equal((await admin.post(correct,{...body,settled:false})).status,409);
+  assert.equal((await admin.post(correct,body)).status,204);
+  assert.equal((await admin.post(correct,body)).status,409);
+  assert.equal(ledger.calculations().Chime.running,-1234);
+  const reverse='/api/corrections/out/'+o.id;
+  const reviewed={reason,settled:true,effect:1234,reviewed:true};
+  assert.equal((await admin.post(reverse,reviewed)).status,409);
+  sql.exec("UPDATE cashout_announcement_events SET state='accepted'");
+  assert.equal((await admin.post(reverse,reviewed)).status,204);
+  assert.equal(ledger.calculations().Chime.running,0);
+  assert.deepEqual(ledger.state().settlements,snapshot);
+  await a.post('/api/payments/'+q.id+'/accept');
+  assert.equal((await admin.post('/api/corrections/in/'+q.id,{...body,settled:false})).status,204);
+  assert.equal(ledger.calculations().Chime.running,0);
+  assert.equal(events().length,1);
+  assert.equal(ledger.getCashout(z.id).status,'pending');
+  assert.equal(ledger.dueDeliveries().length,0);
+  await srv.close({keep:true});
+  srv=await startServer(f.env,srv,f.factory);
+  assert.equal(srv.ledger.calculations().Chime.running,0);
+  assert.equal(srv.ledger.db.prepare('SELECT count(*) n FROM demo_cashouts WHERE gmail_account_id IS NOT NULL').get().n,2);
+  assert.equal(srv.ledger.db.prepare('SELECT event_id FROM cashout_announcement_events').get().event_id,payload.eventId);
+});
+
+test('maintenance blocks staff login and current staff sessions while admins can use Gmail',async t=>{
+  const f=await fixture(dns,liveEnv);
+  t.after(()=>f.srv.close());
+  const password=require('./helpers').randomPassword(),username='test.staff';
+  await f.admin.post('/api/staff',{username,password});
+  const staff=f.srv.client();
+  await staff.login(username,password);
+  f.srv.config.staffMaintenance=true;
+  assert.equal((await staff.get('/api/payments')).status,503);
+  assert.equal((await f.srv.client().login(username,password)).status,503);
+  assert.equal((await f.admin.get('/api/gmail/accounts')).json.available,true);
+});

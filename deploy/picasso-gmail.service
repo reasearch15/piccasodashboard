@@ -1,0 +1,28 @@
+[Unit]
+Description=Picasso authenticated Chime mailbox intake
+Wants=network-online.target
+After=network-online.target picasso-dashboard.service
+
+[Service]
+User=picasso
+Group=picasso
+WorkingDirectory=/opt/picasso-dashboard/app
+EnvironmentFile=/etc/picasso-dashboard/gmail.env
+ExecStart=/usr/bin/flock --nonblock --no-fork /opt/picasso-dashboard/data/gmail.lock /opt/node24/bin/node server/gmail/worker.js
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/picasso-dashboard/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
