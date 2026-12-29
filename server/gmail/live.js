@@ -39,7 +39,8 @@ function install(auth,ledger,events,routes,users,admins){
   }
 
   for(const action of ['accept','reject','restore']){
-    routes.push({method:'POST',path:'/api/cashouts/:id/gmail-'+action,roles:action==='restore'?admins:users,
+    // Keep the original URL working for clients open during rollout.
+    const route={method:'POST',path:'/api/cashouts/:id/receipt-'+action,roles:action==='restore'?admins:users,
       publish:['cashouts'],handler:({params:{id},body,user})=>transaction(db,()=>{
         const now=new Date().toISOString();
         const game=action==='accept'?activeGame(body.gameId):null;
@@ -64,7 +65,8 @@ function install(auth,ledger,events,routes,users,admins){
           .run(id,user.id,user.username,action,game?.id??null,now);
         if(game) saveCompletionEvent(db,db.prepare('SELECT * FROM demo_cashouts WHERE id=?').get(id));
         return {status:204};
-      })});
+      })};
+    routes.push(route,{...route,path:'/api/cashouts/:id/gmail-'+action});
   }
   require('./corrections').install(ledger,routes,admins);
   let timer;

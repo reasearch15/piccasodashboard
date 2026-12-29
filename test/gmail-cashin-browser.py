@@ -42,7 +42,8 @@ try:
         staff.on('dialog',confirm)
         admin.click('.gm-select-payment')
         row = staff.locator('.item').filter(has_text='Taylor Demo')
-        row.get_by_text('Gmail · North Desk').wait_for()
+        row.wait_for()
+        assert 'North Desk' not in row.inner_text() and 'Gmail' not in row.inner_text()
         assert 'undefined' not in dialogs[0] and 'Taylor Demo' in dialogs[0]
         assert 'Not Ours' in row.inner_text()
         for state in ('pending','accepted'):
@@ -53,6 +54,6 @@ try:
             staff.screenshot(path=root/'docs/gmail'/('cashin-'+state+'.png'),animations='disabled')
         assert not errors, errors
         browser.close()
-        print('PASS admin selection, staff SSE, source badge and acceptance')
+        print('PASS admin selection, staff SSE, source privacy and acceptance')
 finally:
     proc.communicate('stop',timeout=10)

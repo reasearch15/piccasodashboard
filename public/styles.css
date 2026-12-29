@@ -93,6 +93,5 @@
 .gm-results th{position:sticky;top:0;z-index:1}
 .gm-results td:nth-child(4){font-variant-numeric:tabular-nums;font-weight:600}
 
-.gmail-source{display:inline-block;max-width:100%;white-space:normal;overflow-wrap:anywhere;background:#e4efff;color:#194c91;font-size:12px;vertical-align:middle}
 .gm-results .gm-select-payment{font-size:12px;padding:5px 9px}
 .receipt{flex-wrap:wrap}.receipt select{width:auto;max-width:210px}.duplicate-review{font-size:11px;padding:3px 7px;margin-top:5px}

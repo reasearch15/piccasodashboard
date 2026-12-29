@@ -117,7 +117,7 @@ function createApp(config) {
       return { status: 204, headers: { 'Set-Cookie': sessionCookie(req, '', 0) } };
     } },
     { method: 'GET', path: '/api/session', roles: ANY_USER, handler: ({ user, session }) =>
-      ({ body: { user: publicUser(user), csrfToken: session.csrfToken, dataMode: config.ledgerMode, ...(config.gmail.production && {gmailLive:true}), cashoutCompletion: tg.enabled || config.ledgerMode === 'production' ? 'telegram' : 'dashboard' } }) },
+      ({ body: { user: publicUser(user), csrfToken: session.csrfToken, dataMode: config.ledgerMode, ...(user.role===ADMIN && config.gmail.production && {gmailLive:true}), cashoutCompletion: tg.enabled || config.ledgerMode === 'production' ? 'telegram' : 'dashboard' } }) },
     // Live updates (SSE). Signals only; data is reloaded through role-checked APIs.
     { method: 'GET', path: '/api/events', roles: ANY_USER, stream: true, handler: ({ req, res }) => events.open(req, res, readCookie(req)) },
     { method: 'POST', path: '/api/account/password', roles: ADMIN_ONLY, handler: async ({ req, user, body }) => {

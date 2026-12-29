@@ -42,7 +42,8 @@ test('historical selection, staff race, rejection, restore, independent Telegram
   const url='/api/payments/'+paymentId+'/';
   const payments=await a.get('/api/payments');
   assert.doesNotMatch(payments.text,/private-id|demo-north|gmail_auth|gmail_selected_by/);
-  assert.equal(payments.json.payments.find(p=>p.id===paymentId).gmailNickname,'North Desk');
+  assert.doesNotMatch(payments.text,/gmail|North Desk|"source"/i);
+  assert.equal(srv.ledger.state().payments.find(p=>p.id===paymentId).gmailNickname,'North Desk');
   const other=srv.ledger.createIncomingPayment({method:'Chime',amountCents:1234,name:'Taylor Demo',
     receivedAt:new Date().toISOString(),chatId:'-100',messageId:45,parserVersion:'test'});
   assert.equal(other.outcome,'created');
@@ -166,4 +167,28 @@ test('two dashboard processes competing for a batch commit each identity once',a
   assert.deepEqual((await Promise.all(counts)).map(([n])=>n).sort(),[0,25]);
   assert.deepEqual(await Promise.all(codes),[[0,null],[0,null]]);
   assert.equal(count(srv),25);
+});
+
+test('staff SSE announces projected receipts only by topic and preserves admin activity metadata',async t=>{
+  const {srv,admin,staff}=await setup();
+  const ctrl=new AbortController();
+  t.after(async()=>{ctrl.abort();await srv.close();});
+  const user=await staff('privacy.staff');
+  const stream=await fetch(srv.base+'/api/events',{
+    headers:{Cookie:user.cookieHeader()},signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(10000)])
+  });
+  assert.equal(stream.status,200);
+  const reader=stream.body.pipeThrough(new TextDecoderStream()).getReader();
+  const [row]=(await admin.post(activity,{})).json.changes;
+  assert.equal(row.nickname,'North Desk');
+  assert.equal((await admin.post(select,{ticket:row.projection.ticket})).status,201);
+  let events='';
+  while(!events.includes('event: change') || !events.endsWith('\n\n')){
+    const {done,value}=await reader.read();
+    assert.ok(!done);
+    events+=value;
+  }
+  assert.deepEqual(events.split('\n').filter(l=>l.startsWith('data: ')).map(l=>JSON.parse(l.slice(6))),
+    [{},{topics:['payments']}]);
+  assert.doesNotMatch(events,/gmail|North Desk|private-id|demo-north/i);
 });

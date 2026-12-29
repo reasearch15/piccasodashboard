@@ -171,7 +171,6 @@ class DemoLedger {
       ...(corrected.has(p.id) && {corrected:true}), ...(p.adjustment && {adjustment:true}),
       id: p.id, method: p.method, name: p.name, amountCents: p.amountCents, status: p.status,
       receivedAt: p.receivedAt, acceptedAt: p.acceptedAt, acceptedById: p.acceptedById, acceptedBy: p.acceptedBy,
-      ...(p.source === 'gmail' && { source:'gmail', gmailNickname:p.gmailNickname }),
       settled: Core.isPaymentSettled(s, p),
       ...(p.status === 'pending' && { history: this.paymentHistory(countsByKey.get(historyKey(p))) }),
     }));
@@ -185,7 +184,8 @@ class DemoLedger {
     return all.map(o => ({
       ...(corrected.has(o.id) && {corrected:true}), ...(o.adjustment && {adjustment:true}),
       id: o.id, method: o.method, name: o.name, amountCents: o.amountCents, status: o.status,
-      ...(o.source==='gmail' && {source:'gmail',gmailNickname:o.gmailNickname}),
+      // Expose how to review an already-sent receipt, never its mailbox.
+      ...(o.source==='gmail' && {alreadySent:true}),
       createdAt: o.createdAt, createdById: o.createdById, createdBy: o.createdBy, completedAt: o.completedAt,
       cancelledAt: o.cancelledAt, cancelledBy: o.cancelledBy,
       telegramRemoval: PUBLIC_REMOVAL[o.telegramDeleteStatus] ?? null,

@@ -494,8 +494,19 @@ test('production signed intake, Gmail payout isolation, competing accepts, Atlas
   const [p,q]=ledger.listPayments();
   const [o,z]=ledger.listCashouts();
   assert.equal(ledger.listCashouts().length,2);
-  assert.equal(o.source,'gmail');
-  assert.equal(o.gmailNickname,'North');
+  assert.equal(o.alreadySent,true);
+  assert.equal(ledger.getCashout(o.id).gmailNickname,'North');
+  const checkPrivacy=async()=>{
+    for(const url of ['/api/session','/api/payments','/api/cashouts']){
+      const response=await a.get(url);
+      assert.equal(response.status,200);
+      assert.doesNotMatch(response.text,/gmail|North|example\.invalid|"source"|mailbox|message_id/i);
+    }
+  };
+  await checkPrivacy();
+  assert.equal((await a.get('/api/gmail/accounts')).status,403);
+  assert.ok((await admin.get('/api/gmail/accounts')).json.accounts.some(x=>x.nickname==='North'));
+  assert.equal((await a.post('/api/cashouts/'+o.id+'/receipt-accept',{})).status,400);
   assert.equal(o.gameId,null);
   assert.equal(o.createdAt,'2026-01-01T00:00:00.000Z');
   assert.equal(ledger.calculations().Chime.running,0);
@@ -507,6 +518,7 @@ test('production signed intake, Gmail payout isolation, competing accepts, Atlas
   assert.equal((await a.post(accept,{})).status,400);
   assert.equal((await b.post(accept,{gameId:'invalid'})).status,400);
   assert.equal((await a.post(route+'reject')).status,204);
+  await checkPrivacy();
   assert.equal((await b.post(route+'restore')).status,403);
   assert.equal((await admin.post(route+'restore')).status,204);
   const events=()=>sql.prepare('SELECT * FROM cashout_announcement_events').all();
@@ -520,10 +532,12 @@ test('production signed intake, Gmail payout isolation, competing accepts, Atlas
   assert.equal(payload.source,'automatic');
   assert.doesNotMatch(events()[0].payload,/gmail|North|Zoë/i);
   assert.equal(sql.prepare('SELECT count(*) n FROM gmail_decisions').get().n,3);
+  await checkPrivacy();
   assert.equal(ledger.calculations().Chime.running,-1234);
   assert.equal((await b.post('/api/payments/'+p.id+'/accept')).status,204);
   assert.equal(ledger.calculations().Chime.running,0);
   assert.ok((await admin.post('/api/settlements',{paymentId:p.id})).status<300);
+  await checkPrivacy();
   const snapshot=ledger.state().settlements;
   assert.equal(snapshot[0].netCents,0);
   const reason='Confirmed duplicate on other source';
