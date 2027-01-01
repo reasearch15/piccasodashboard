@@ -1,7 +1,7 @@
 'use strict';
 const { KeyError } = require('./signing-keys');
 const { authentic } = require('./chime-auth');
-const { envelope, decode } = require('./chime-mime');
+const { envelope, decode, ParseError } = require('./chime-mime');
 
 const unsafe = /\b(?:pending|processing|failed|failure|unsuccessful|incomplete|cancel\w*|revers\w*|refund\w*|declin\w*|returned|expired|disputed|rejected|voided|on hold|not (?:paid|sent|completed)|could not|couldn't|unable to)\b/i;
 const requestWords = /\brequest(?:s|ed|ing)?\b/i;
@@ -18,15 +18,27 @@ function cents(s) {
   return n <= 2147483647 ? n : 0;
 }
 
+// Each original summary must match the same complete template independently.
+// '&' is impossible outside the memo in these templates. Never decode arbitrary
+// entities, recurse, or normalize subject, amount or counterparty fields.
+function sameSummary(plain,html) {
+  if (/&amp;amp;/i.test(plain)) return false;
+  if (plain===html) return true;
+  return plain.includes('&amp;') && plain.replaceAll('&amp;','&')===html &&
+    [incoming,outgoing,request].some(pattern=>pattern.test(plain.trim()) && pattern.test(html.trim()));
+}
+
 function classify({ subject,plain,html,notificationAt }) {
-  const reject = { outcome:'unsupported' };
+  const reject = { outcome:'unsupported',reason:'unsupported_payment_template' };
   const a = normalize(plain.replace(/https?:\/\/\S+/g,' '));
   const b = normalize(html);
   const sections = [a,b].map(s => s.split('View in Chime app'));
-  if (sections.some(parts => parts.length !== 2) || sections[0][0] !== sections[1][0]) return reject;
+  if (sections.some(parts => parts.length !== 2)) return reject;
+  if (!sameSummary(sections[0][0],sections[1][0])) return {outcome:'unsupported',reason:'body_mismatch'};
   const summary = sections[0][0].trim();
   const all = [subject,a,b].join(' ');
-  if (unsafe.test(all) || sections.some(parts => /\$|\b(?:just sent|just received|got paid)\b/i.test(parts[1]))) return reject;
+  if (unsafe.test(all) || sections.some(parts => /\$|\b(?:just sent|just received|got paid)\b/i.test(parts[1])))
+    return {outcome:'unsupported',reason:'ambiguous_payment_state'};
   if (requestWords.test(all)) {
     const r = request.exec(summary);
     return r && cents(r[2]) && subject === r[1]+' is requesting $'+r[2] &&
@@ -43,10 +55,13 @@ function classify({ subject,plain,html,notificationAt }) {
 }
 
 async function chime(source,account,gmailMessageId,keys) {
+  let stage='invalid_envelope';
   try {
     const message = envelope(source);
+    stage='authentication_error';
     const verified = account.id && await authentic(source,message.headers,account.email,keys);
     if (!verified) return { outcome:'suspicious',reason:'invalid_signature' };
+    stage='notification_decode_error';
     const result = classify(decode(message));
     if (result.outcome) return result;
     if (!account[result.direction]) return { outcome:'direction_disabled' };
@@ -56,7 +71,7 @@ async function chime(source,account,gmailMessageId,keys) {
     } };
   } catch (e) {
     if (e instanceof KeyError) return {outcome:e.retry?'quarantine':'suspicious',reason:e.message};
-    return { outcome:'malformed' };
+    return { outcome:'malformed',reason:stage==='notification_decode_error' && e instanceof ParseError ? e.message : stage };
   }
 }
 

@@ -3,8 +3,20 @@ const mime = require('libmime');
 const qp = require('libqp');
 const { parse } = require('parse5');
 
-function requireValid(ok) {
-  if (!ok) throw new Error('Malformed Chime message');
+class ParseError extends Error {}
+function requireValid(ok,reason='invalid_mime_structure') {
+  if (!ok) throw new ParseError(reason);
+}
+
+// Compare a strictly shaped UTC header with the canonical calendar result.
+// Only the optional single day padding may differ. Signed bytes stay intact.
+function notificationDate(header) {
+  requireValid(typeof header==='string' &&
+    /^[A-Z][a-z]{2}, \d{1,2} [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d \+0000$/.test(header),'unsupported_date_format');
+  const padded=header.replace(/, (\d) /,', 0$1 ');
+  const date=new Date(padded);
+  requireValid(Number.isFinite(+date) && date.toUTCString().replace('GMT','+0000')===padded,'invalid_notification_date');
+  return date.toISOString();
 }
 
 function splitPart(text) {
@@ -39,13 +51,15 @@ function decodePart(part, expected) {
   if (encoding === 'base64') {
     const encoded = body.replace(/[ \t\n]/g,'');
     bytes = Buffer.from(encoded,'base64');
-    requireValid(encoded && bytes.toString('base64') === encoded);
+    requireValid(encoded && bytes.toString('base64') === encoded,'invalid_transfer_encoding');
   } else {
-    requireValid(encoding === 'quoted-printable' && !/=(?![0-9A-Fa-f]{2}|\n)|[^\t\n\x20-\x7e]/.test(body));
+    requireValid(encoding === 'quoted-printable' && !/=(?![0-9A-Fa-f]{2}|\n)|[^\t\n\x20-\x7e]/.test(body),'invalid_transfer_encoding');
     bytes = qp.decode(body.replace(/\n/g,'\r\n'));
   }
-  const value = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-  requireValid(!/[\0\u202a-\u202e\u2066-\u2069]/.test(value));
+  let value;
+  try { value=new TextDecoder('utf-8',{fatal:true}).decode(bytes); }
+  catch { throw new ParseError('invalid_text_encoding'); }
+  requireValid(!/[\0\u202a-\u202e\u2066-\u2069]/.test(value),'invalid_text_encoding');
   return value;
 }
 
@@ -73,10 +87,8 @@ function decode({headers:h,body}) {
   const plain = decodePart(parts[1].slice(1),'plain');
   const html = htmlText(decodePart(parts[2].slice(1),'html'));
   const subject = mime.decodeWords(h.subject);
-  requireValid(subject && !/[\r\n\0\ufffd]/.test(subject));
-  const date = new Date(h.date);
-  requireValid(date.toUTCString().replace('GMT','+0000') === h.date);
-  return { subject, plain, html, notificationAt:date.toISOString() };
+  requireValid(subject && !/[\r\n\0\ufffd]/.test(subject),'invalid_subject');
+  return { subject, plain, html, notificationAt:notificationDate(h.date) };
 }
 
-module.exports = { envelope, decode };
+module.exports = { envelope, decode, ParseError, notificationDate };

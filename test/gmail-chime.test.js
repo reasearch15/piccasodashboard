@@ -55,7 +55,7 @@ async function synthetic(kind,options={}) {
     'Reply-To: noreply@chime.com','To: '+account.email,
     'Subject: =?UTF-8?B?'+Buffer.from(title).toString('base64')+'?=',
     'MIME-Version: 1.0','Content-Type: multipart/alternative; boundary="sample"',
-    'Message-ID: <synthetic@email.amazonses.com>','Date: Thu, 01 Jan 2026 00:00:00 +0000','',
+    'Message-ID: <synthetic@email.amazonses.com>','Date: '+(options.date??'Thu, 01 Jan 2026 00:00:00 +0000'),'',
     '--sample','Content-Type: text/plain; charset=UTF-8','Content-Transfer-Encoding: '+encoding,'',
     options.invalid ?? part(headline+tail,encoding),
     '--sample','Content-Type: text/html; charset=UTF-8','Content-Transfer-Encoding: quoted-printable','',
@@ -78,6 +78,53 @@ function closed(r) {
   assert.ok(['suspicious','malformed','unsupported'].includes(r.outcome),r.outcome);
   assert.equal(r.candidate,undefined);
 }
+
+test('UTC calendar days with optional padding, month/year transitions and leap years',()=>{
+  const {notificationDate}=require('../server/gmail/chime-mime');
+  for(const year of [1999,2000,2026,2027,2028,2100,2400]){
+    for(let ms=Date.UTC(year,0,1);ms<Date.UTC(year+1,0,1);ms+=86400000){
+      const date=new Date(ms),header=date.toUTCString().replace('GMT','+0000');
+      assert.equal(notificationDate(header),date.toISOString());
+      assert.equal(notificationDate(header.replace(', 0',', ')),date.toISOString());
+    }
+  }
+  for(const bad of ['Fri, 0 Jan 2027','Mon, 1 Jan 2027','Mon, 29 Feb 2100','Sun, 29 Feb 2026','Wed, 31 Apr 2024'])
+    assert.throws(()=>notificationDate(bad+' 00:00:00 +0000'),/invalid_notification_date/);
+  for(const bad of ['Fri, 001 Jan 2027 00:00:00 +0000','Fri, 1 Jan 2027 00:00:00 +0545','2027-01-01',null])
+    assert.throws(()=>notificationDate(bad),/unsupported_date_format/);
+});
+
+test('authenticated rollover dates and encoded ampersand memos preserve direction and request exclusion',async()=>{
+  for(const kind of Object.keys(headlines)){
+    const date='Fri, 1 Jan 2027 00:33:18 +0000';
+    const headline=headlines[kind].replaceAll('🍀','A &amp; B');
+    const raw=await synthetic(kind,{date,headline});
+    const result=await read(raw);
+    if(kind==='request') assert.deepEqual(result,{outcome:'request'});
+    else {
+      assert.equal(result.candidate.direction,kind);
+      assert.equal(result.candidate.notificationAt,'2027-01-01T00:33:18.000Z');
+      assert.equal(result.candidate.amountCents,1234);
+    }
+    closed(await read(Buffer.from(raw.toString().replace('Fri, 1 Jan','Sat, 2 Jan'))));
+    for(const html of [headline.replaceAll('12.34','13.34'),headline.replaceAll('Zoë','Sam'),
+      headline.replaceAll('A &amp; B','A &amp; C'),headline.replaceAll('&amp;','&lt;')]){
+      const r=await read(await synthetic(kind,{date,headline,html}));
+      closed(r);
+      assert.equal(r.reason,'body_mismatch');
+    }
+    closed(await read(await synthetic(kind,{headline:headline.replaceAll('&amp;','&amp;amp;')})));
+    closed(await read(await synthetic(kind,{headline,tail:' refunded'})));
+  }
+});
+
+test('signed malformed inputs report safe codes only',async()=>{
+  for(const [opts,reason] of [[{date:'Sat, 1 Jan 2027 00:00:00 +0000'},'invalid_notification_date'],
+    [{date:'not a date'},'unsupported_date_format'],[{invalid:'%%%bad'},'invalid_transfer_encoding'],
+    [{invalid:'/w=='},'invalid_text_encoding'],[{close:'--oops'},'invalid_mime_structure']]){
+    assert.deepEqual(await read(await synthetic('cashin',opts)),{outcome:'malformed',reason});
+  }
+});
 
 test('signed Chime alternatives agree, Unicode and HTML entities decode, identity stays exact',async()=>{
   for (const direction of ['cashin','cashout']) {
