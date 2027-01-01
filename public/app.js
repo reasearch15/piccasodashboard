@@ -485,9 +485,13 @@ function gmailVerification(button) {
 }
 function ingestionStatus(s){
   if(!s)return '';
+  const audit=s.mailbox;
   return `<div class="${s.alert?'gm-warning':'small'}">Payment ingestion · <strong>${safe(s.status)}</strong>
     <div>Last 24 hours${s.capped?' (latest 200 exceptions)':''} · ${s.verified} authenticated parsing failures · ${s.malformed} other malformed</div>
     <div>Clock · ${safe(s.clock?.reason|| (s.clock?.checked?'synchronized':'awaiting sample'))} · Checkpoint ${s.checkpoint??'—'}${s.syncError?' · Check mailbox synchronization':''}</div>
+    ${audit?`<div>Mailbox audit · ${audit.stale?'heartbeat overdue':'worker online'} · ${audit.gaps.total} confirmed missing · ${audit.gaps.financial} verified payments</div>
+      ${audit.jobs.map(j=>`<div>${j.kind==='rolling'?'48 hours':'30 days'} · Last completed ${stamp(j.last)} · ${j.checked!=null?j.checked+' folder entries checked this pass':'Next '+stamp(j.next)}
+        ${j.error?' · '+safe(j.error)+' · retry '+stamp(j.next):''}${j.overdue?' · overdue':''}${j.changed?' · UID validity changed '+stamp(j.changed):''}</div>`).join('')}`:''}
     ${s.clock?.incident_at?'<div>Last clock alert · '+safe(s.clock.incident_reason)+' · '+stamp(s.clock.incident_at)+'</div>':''}
     <div>${s.authFailures||0} recent suspicious · ${s.quarantine||0} quarantined · ${s.rejected||0} unresolved rejections · ${s.exhausted||0} retry or retention limits</div>
     <div>Ledger reconciliation · ${s.reconciliationError?'Check projection and reconciliation logs':s.scanAt?stamp(s.scanAt):'waiting for first pass'} · ${s.scan?.checked||0} checked · ${s.scan?.unstaged||0} unstaged · ${s.scan?.absent||0} absent · ${s.scan?.mismatch||0} mismatched</div>
@@ -508,6 +512,7 @@ async function monitorIngestion(){
       banner.hidden=!issues.length;
       banner.textContent=issues.length?'Gmail ingestion needs attention. '+issues.map(x=>
         [x.clock?.reason?'Server clock unreliable ('+x.clock.reason+'). Verify NTP and worker time':'',
+          x.mailbox?.alert?(x.mailbox.gaps.total?x.mailbox.gaps.total+' confirmed mailbox gaps. Preview before recovery':'Check mailbox audit health and UID validity'):'',
           x.syncError?'Check synchronization and checkpoint':'',x.authFailures?x.authFailures+' suspicious notifications':'',
           x.clockReview?x.clockReview+' clock-related rejections awaiting review':'',
           x.timing?'Check signature time and quarantine':'',x.exhausted?'Review exhausted retries or retention limits':'',
@@ -529,7 +534,7 @@ async function monitorIngestion(){
 let mailReview=null;
 function reviewPanel(id,button){
   const report=mailReview?.id===id?mailReview:null;
-  if(!report)return button('previewmail','Preview rejected mail',id);
+  if(!report)return button('previewmail','Preview rejected mail',id)+button('previewgaps','Preview confirmed mailbox gaps',id);
   return `<section class="gm-review"><h3>Recovery preview · no changes made</h3>
     <p>${report.items.length} eligible · ${report.excluded.length} excluded. Review possible duplicates before approval.</p>
     ${report.items.map(i=>`<div class="panel"><strong>${safe(i.direction)} · ${money(i.cents)} · ${safe(i.name)}</strong>
@@ -586,16 +591,17 @@ function gmailFields() {
     startAt:new Date($('gm-start').value).toISOString() };
 }
 const gmailActions = {
-  async gmpreviewmail(id,after=0){
+  async gmpreviewgaps(id){await gmailActions.gmpreviewmail(id,0,true);},
+  async gmpreviewmail(id,after=0,gaps=false){
     note('Checking original messages in read-only mode…');
-    mailReview={id,after,...await post(gmailBase+'/'+id+'/recovery/preview',{after})};
+    mailReview={id,after,gaps,...await post(gmailBase+'/'+id+'/recovery/preview',{after,gaps})};
   },
-  async gmnextmail(id){await gmailActions.gmpreviewmail(id,mailReview.next);},
+  async gmnextmail(id){await gmailActions.gmpreviewmail(id,mailReview.next,mailReview.gaps);},
   gmclosemail(){mailReview=null;},
   async gmapplymail(id){
     if(!mailReview?.canApply||mailReview.id!==id||!confirm('Have you reviewed all overlaps? Queue this approved set for pending review only?'))return;
-    const {manifest,after}=mailReview;
-    const result=await post(gmailBase+'/'+id+'/recovery/apply',{manifest,after,reviewed:true});
+    const {manifest,after,gaps}=mailReview;
+    const result=await post(gmailBase+'/'+id+'/recovery/apply',{manifest,after,gaps,reviewed:true});
     mailReview=null;
     note(result.queued+' receipts queued for review.');
   },

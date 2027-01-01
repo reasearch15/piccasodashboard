@@ -1,0 +1,30 @@
+[Unit]
+Description=Picasso independent Gmail mailbox audit
+Wants=network-online.target
+After=network-online.target picasso-dashboard.service
+
+[Service]
+User=picasso
+Group=picasso
+WorkingDirectory=/opt/picasso-dashboard/app
+EnvironmentFile=/etc/picasso-dashboard/gmail.env
+ExecStart=/usr/bin/flock --nonblock --no-fork /opt/picasso-dashboard/data/gmail-audit.lock /opt/node24/bin/node server/gmail/mailbox-audit.js
+MemoryMax=256M
+CPUQuota=40%
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/picasso-dashboard/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

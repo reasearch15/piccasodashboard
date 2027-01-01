@@ -17,7 +17,7 @@ function verifier(auth,options){
   const db=new DatabaseSync(':memory:');
   for(const sql of AUTH_MIGRATIONS) db.exec(sql);
   for(const row of auth.prepare('SELECT fingerprint FROM gmail_key_revocations').all())
-    db.prepare('INSERT INTO gmail_key_revocations VALUES(?)').run(row.fingerprint);
+    db.prepare('INSERT INTO gmail_key_revocations VALUES(?,0)').run(row.fingerprint);
   return {db,keys:keyStore(db,{dns:options.dns})};
 }
 function sameIdentity(ledger,id,message){
@@ -58,7 +58,7 @@ function compare(ledger,items){
   }
 }
 
-async function preview(auth,ledger,options,id,after=0){
+async function preview(auth,ledger,options,id,after=0,gaps=false){
   const checkClock=()=>{
     if(!options.factory && require('./clock').health(auth).reason)
       fail('Wait for a healthy worker clock before reviewing receipts.');
@@ -68,7 +68,11 @@ async function preview(auth,ledger,options,id,after=0){
   const account=auth.prepare(`SELECT a.*,c.nonce,c.tag,c.encrypted FROM gmail_accounts a
     JOIN gmail_credentials c ON c.account_id=a.id WHERE a.id=? AND a.enabled=1 AND a.removed_at IS NULL`).get(id);
   if(!account)fail('An active mailbox is required.');
-  const rows=auth.prepare(`SELECT rowid AS observation,* FROM gmail_messages WHERE account_id=? AND rowid>?
+  const rows=gaps?auth.prepare(`SELECT g.rowid AS observation,g.*,'mailbox_gap' AS outcome, NULL AS verification_reason
+    FROM gmail_audit_gaps g WHERE g.account_id=? AND g.rowid>? AND g.received_at>=?
+    AND NOT EXISTS(SELECT 1 FROM gmail_messages m WHERE m.account_id=g.account_id AND m.message_id=g.message_id)
+    ORDER BY g.rowid LIMIT ?`).all(id,after,account.start_at,pageSize+1):
+    auth.prepare(`SELECT rowid AS observation,* FROM gmail_messages WHERE account_id=? AND rowid>?
     AND (outcome IN ('malformed','unsupported') OR
       (outcome='suspicious' AND verification_reason='invalid_signature' AND received_at>detected_at+60000))
     AND candidate IS NULL ORDER BY rowid LIMIT ?`).all(id,after,pageSize+1);
@@ -78,10 +82,15 @@ async function preview(auth,ledger,options,id,after=0){
   const {db,keys}=verifier(auth,options);
   try{
     await withInbox(options,account.email,unseal(options.key,account),async(client,box)=>{
+      let selected='INBOX';
       for(const row of rows.slice(0,pageSize)){
         const ref=digest([id,row.message_id]).slice(0,12);
         const skip=reason=>excluded.push({ref,received:row.received_at,reason});
-        if(row.folder!=='INBOX'||row.validity!==String(box.uidValidity)) {skip('mailbox_changed');continue;}
+        if(gaps&&selected!==row.folder){
+          box=await require('./mailbox-audit').select(client,row.folder);
+          selected=row.folder;
+        }
+        if(row.folder!==selected||row.validity!==String(box.uidValidity)) {skip('mailbox_changed');continue;}
         const mail=await client.fetchOne(String(row.uid),{uid:true,internalDate:true,size:true,source:{maxLength:MAX_BYTES+1}},{uid:true});
         if(!mail?.source||mail.uid!==row.uid||String(mail.emailId)!==row.message_id||
            mail.internalDate?.getTime()!==row.received_at||mail.source.length!==mail.size||mail.size>MAX_BYTES){
@@ -121,7 +130,9 @@ async function preview(auth,ledger,options,id,after=0){
       delete entry.raw;
     }
     checkClock();
-    const manifest=items.length?digest([id,account.version,after,items,entries.map(e=>[e.row.message_id,e.rawHash])]):null;
+    const manifest=items.length?digest([id,account.version,after,items,entries.map(e=>gaps?
+      ['mailbox_gap',e.row.message_id,e.row.folder,e.row.validity,e.row.uid,e.row.received_at,e.rawHash]:
+      [e.row.message_id,e.rawHash])]):null;
     return {manifest,items,excluded,next,entries,version:account.version};
   }finally{db.close();}
 }
@@ -140,7 +151,8 @@ function routes(accounts,ledger,config,roles){
       try{
         const prior=()=>auth.prepare('SELECT count(*) n FROM gmail_recovery_audit WHERE account_id=? AND manifest=?').get(id,approved).n;
         if(apply&&prior())return {body:{queued:0,alreadyApplied:true}};
-        const {entries,version,...report}=await preview(auth,ledger.db,config.gmail,id,body.after);
+        const gaps=body.gaps===true;
+        const {entries,version,...report}=await preview(auth,ledger.db,config.gmail,id,body.after,gaps);
         if(!apply)return {body:{...report,canApply:!!report.manifest&&report.manifest===approved}};
         if(report.manifest!==approved)fail('Review changed. Prepare a new preview.');
         return transaction(auth,()=>{
@@ -149,7 +161,14 @@ function routes(accounts,ledger,config,roles){
             fail('Mailbox changed. Prepare a new preview.');
           for(const {row,result} of entries){
             if(sameIdentity(ledger.db,id,row.message_id))fail('Already recorded.');
-            const update=auth.prepare(`UPDATE gmail_messages SET outcome='shadow',candidate=?,verification_reason=NULL
+            const update=gaps?auth.prepare(`INSERT INTO gmail_messages
+              (account_id,message_id,folder,validity,uid,received_at,detected_at,outcome,candidate)
+              SELECT account_id,message_id,folder,validity,uid,received_at,?,'shadow',? FROM gmail_audit_gaps
+              WHERE account_id=? AND message_id=? AND folder=? AND validity=? AND uid=? AND received_at=?
+              AND NOT EXISTS(SELECT 1 FROM gmail_cashin_ready WHERE account_id=? AND message_id=?)
+              ON CONFLICT DO NOTHING`).run(Date.now(),JSON.stringify(result.candidate),id,row.message_id,
+                row.folder,row.validity,row.uid,row.received_at,id,row.message_id):
+              auth.prepare(`UPDATE gmail_messages SET outcome='shadow',candidate=?,verification_reason=NULL
               WHERE account_id=? AND message_id=? AND outcome=? AND candidate IS NULL AND verification_reason IS ?
               AND NOT EXISTS(SELECT 1 FROM gmail_cashin_ready WHERE account_id=? AND message_id=?)`)
               .run(JSON.stringify(result.candidate),id,row.message_id,row.outcome,row.verification_reason,id,row.message_id);

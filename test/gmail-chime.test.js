@@ -508,6 +508,166 @@ test('only signed incoming Chime mail reaches DEMO selection, no amount supplied
 });
 
 const liveEnv={PICASSO_LEDGER_MODE:'production',PICASSO_PAYMENT_START_AT:'2026-01-01T00:00:00Z',PICASSO_GMAIL_PRODUCTION:'true'};
+async function auditFixture(t){
+  const f=await fixture(dns,liveEnv);
+  t.after(()=>f.srv.close());
+  const id=await f.add(),db=f.db;
+  const time={now:Date.now()},data={INBOX:[],All:[],Junk:[],Trash:[]};
+  const state={validity:1n,opens:0,fetches:[],error:false};
+  const factory=()=>{
+    let path;
+    return {
+      on(){},close(){},capabilities:new Set(['X-GM-EXT-1','ESEARCH']),
+      async connect(){state.opens++;if(state.error)throw Error('private failure');},
+      async list(){return ['All','Junk','Trash'].map(path=>({path,specialUse:'\\'+path}));},
+      async mailboxOpen(folder,opts){
+        assert.ok(opts.readOnly);path=folder;
+        return {readOnly:true,uidValidity:state.validity,uidNext:Math.max(0,...data[path].map(x=>x.uid))+1};
+      },
+      async search(q,opts){
+        const [lo,hi]=q.uid.split(':').map(Number);
+        const keys=data[path].map(x=>x.uid).filter(n=>lo<=n&&n<=hi);
+        if(opts.returnOptions)return {count:keys.length,min:Math.min(...keys)};
+        assert.ok(opts.uid&&opts.strict&&hi-lo<100);
+        return keys;
+      },
+      async *fetch(ids){
+        state.fetches.push(ids.length);
+        if(state.truncated)return;
+        for(const m of data[path])if(ids.includes(m.uid))yield {...m,size:m.source.length};
+      },
+      async fetchOne(uid){const m=data[path].find(x=>x.uid===+uid);return {...m,size:m.source.length};}
+    };
+  };
+  const config=f.srv.config.gmail;
+  config.factory=factory;
+  const make=()=>require('../server/gmail/mailbox-audit').createAudit(db,config,()=>time.now);
+  const advance=(ms=1000)=>{
+    time.now+=ms;
+    db.prepare('INSERT OR REPLACE INTO gmail_clock_health VALUES(1,?,NULL,NULL,NULL,30)').run(time.now);
+  };
+  const run=async(n=8)=>{for(let i=0;i<n;i++){advance();const w=make();w.pulse();await w.tick();}};
+  const add=async(uid,kind='cashin',age=10000)=>({...message(uid),source:await synthetic(kind),internalDate:new Date(time.now-age)});
+  const health=()=>require('../server/gmail/health').mailboxHealth(db,id,time.now);
+  advance();
+  return {...f,id,data,state,make,advance,run,addMail:add,health,time,url:base+'/'+id+'/recovery/'};
+}
+
+test('mailbox audit confirms only two completed passes, deduplicates folders and recovers signed originals once',async t=>{
+  const f=await auditFixture(t);
+  const m=await f.addMail(12);
+  f.data.INBOX=[m];f.data.All=[{...m,uid:88},await f.addMail(89,'cashout')];
+  f.data.Junk=[await f.addMail(9,'request')];
+  await f.run();
+  assert.equal(f.health().gaps.total,0);
+  assert.ok(f.health().jobs.every(x=>x.last));
+  f.advance(900000);await f.run(3);
+  assert.equal(f.health().gaps.total,0);
+  await f.run(1);
+  assert.equal(f.health().gaps.total,3);
+  assert.equal(f.health().gaps.financial,2);
+  assert.equal(f.db.prepare('select count(*) n from gmail_messages').get().n,0);
+  const preview=async()=> (await f.admin.post(f.url+'preview',{gaps:true})).json;
+  const report=await preview();
+  assert.deepEqual(report.items.map(i=>i.direction),['cashin','cashout']);
+  assert.equal(report.excluded[0].reason,'request');
+  const apply=()=>f.admin.post(f.url+'apply',{manifest:report.manifest,reviewed:true,gaps:true});
+  assert.equal((await apply()).status,409);
+  f.srv.config.gmailRecoveryApproval=report.manifest;
+  f.data.INBOX[0]={...m,source:Buffer.concat([m.source,Buffer.from('tampered')])};
+  assert.equal((await apply()).status,409);
+  f.data.INBOX[0]=m;
+  assert.equal((await apply()).json.queued,2);
+  assert.equal((await apply()).json.alreadyApplied,true);
+  assert.equal(f.health().gaps.total,1);
+  assert.equal(f.db.prepare('SELECT checkpoint FROM gmail_accounts').get().checkpoint,0);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM gmail_recovery_audit WHERE prior_outcome='mailbox_gap'").get().n,2);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_cashin_ready').get().n,2);
+  const {ledger,events}=f.srv;
+  require('../server/gmail/live').install(f.db,ledger,events,[],[],[]).tick();
+  assert.equal(ledger.listPayments()[0].status,'pending');
+  assert.equal(ledger.listCashouts()[0].status,'pending');
+  assert.equal(ledger.db.prepare('SELECT count(*) n FROM cashout_announcement_events').get().n,0);
+});
+
+test('mailbox audit paginates sparse UID ranges, survives restart and separates daily window',async t=>{
+  const f=await auditFixture(t),m=await f.addMail(1);
+  for(let i=1;i<=205;i++){
+    f.data.INBOX.push({...m,uid:i,emailId:String(i)});
+    f.db.prepare("INSERT INTO gmail_messages(account_id,message_id,folder,validity,uid,received_at,detected_at,outcome) VALUES(?,?,'INBOX','1',?,?,?,'request')")
+      .run(f.id,String(i),i,+m.internalDate,f.time.now);
+  }
+  f.data.INBOX.push(await f.addMail(990000,'cashin',4*86400000),await f.addMail(990001,'cashin',32*86400000));
+  await f.run(16);
+  assert.equal(Math.max(...f.state.fetches),100);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_audit_hits').get().n,1);
+  assert.equal(f.health().gaps.total,0);
+  f.advance(86400000);await f.run(16);
+  assert.equal(f.health().gaps.total,1);
+  assert.ok(f.health().jobs.every(x=>x.last));
+});
+
+test('mailbox audit fences concurrent claims, stale heartbeats, outages and UID validity changes',async t=>{
+  const f=await auditFixture(t);
+  f.data.INBOX=[await f.addMail(1)];
+  await Promise.all([f.make().tick(),f.make().tick()]);
+  assert.equal(f.state.opens,1);
+  await f.run(7);
+  assert.equal(f.health().alert,false);
+  f.advance(900000);assert.equal(f.health().stale,true);
+  f.state.error=true;await f.run(2);
+  assert.equal(f.state.opens,9);
+  assert.ok(f.health().jobs.some(j=>j.error==='connection_failed'));
+  f.state.error=false;f.state.validity=2n;f.advance(31000);await f.run(1);
+  assert.ok(f.health().jobs.some(j=>j.error==='uid_validity_changed'));
+  await f.run(5);assert.equal(f.health().gaps.total,0);
+  f.advance(900000);await f.run(4);assert.equal(f.health().gaps.total,1);
+});
+
+test('mailbox audit reports stalled progress, pauses on bad clock and yields to other accounts',async t=>{
+  const f=await auditFixture(t);
+  const other=await f.add('South');
+  await f.run(4);
+  assert.equal(f.db.prepare('SELECT count(distinct account_id) n FROM gmail_audit_jobs WHERE last_step IS NOT NULL').get().n,2);
+  f.advance(360000);
+  f.make().pulse();assert.equal(f.health().alert,true);
+  f.db.exec("UPDATE gmail_clock_health SET reason='external_skew'");
+  const before=f.state.opens;
+  await f.make().tick();assert.equal(f.state.opens,before);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM gmail_audit_jobs WHERE error='clock_unreliable'").get().n,1);
+  assert.notEqual(other,f.id);
+});
+
+test('mailbox audit refuses partial fetches and suppresses late observations without changing intake',async t=>{
+  const f=await auditFixture(t),m=await f.addMail(8);
+  f.data.INBOX=[m];
+  await f.run();
+  f.advance(900000);f.state.truncated=true;await f.run(1);
+  assert.ok(f.health().jobs.some(j=>j.error==='incomplete_fetch'));
+  assert.equal(f.health().gaps.total,0);
+  f.state.truncated=false;f.advance(31000);await f.run(1);
+  f.db.prepare("INSERT INTO gmail_messages(account_id,message_id,folder,validity,uid,received_at,detected_at,outcome) VALUES(?,?,'INBOX','1',?,?,?,'request')")
+    .run(f.id,m.emailId,m.uid,+m.internalDate,f.time.now);
+  await f.run(3);
+  assert.equal(f.health().gaps.total,0);
+  assert.equal(f.db.prepare('SELECT checkpoint FROM gmail_accounts').get().checkpoint,0);
+});
+
+test('mailbox audit failed authentication cannot create a financial draft or leak diagnostics to staff',async t=>{
+  const f=await auditFixture(t),m=await f.addMail(8);
+  f.data.All=[{...m,source:Buffer.concat([m.source,Buffer.from('forged')])}];
+  await f.run();f.advance(900000);await f.run(4);
+  assert.equal(f.health().gaps.total,1);
+  assert.equal(f.health().gaps.financial,0);
+  const p=(await f.admin.post(f.url+'preview',{gaps:true})).json;
+  assert.equal(p.manifest,null);
+  assert.equal(p.excluded[0].reason,'invalid_signature');
+  const staff=f.srv.client(),password=require('./helpers').randomPassword();
+  await f.admin.post('/api/staff',{username:'audit.staff',password});
+  await staff.login('audit.staff',password);
+  assert.equal((await staff.get('/api/gmail/health')).status,403);
+  for(const op of ['preview','apply'])assert.equal((await staff.post(f.url+op,{gaps:true})).status,403);
+});
 test('wall steps in either direction pause intake until two independent successful clock samples',async()=>{
   const db=memory();
   let elapsed=0,offset=0,problem=null;

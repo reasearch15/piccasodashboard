@@ -70,6 +70,8 @@ function createWorker(db, options) {
           }
           transaction(db, () => {
             guard();
+            // A separately approved gap recovery may have won during IMAP I/O.
+            if(db.prepare('SELECT 1 FROM gmail_messages WHERE account_id=? AND message_id=?').get(a.id,message))return;
             if(source && options.clock?.unsafe()) result={outcome:'quarantine',reason:'clock_unreliable'};
             result=guarded(result);
             db.prepare(`INSERT INTO gmail_messages(account_id,message_id,folder,validity,uid,received_at,detected_at,outcome,candidate,verification_reason)

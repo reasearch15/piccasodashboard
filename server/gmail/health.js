@@ -1,6 +1,25 @@
 'use strict';
 const {authenticatedReasons}=require('./quarantine');
 
+function mailboxHealth(db,id,now){
+  const heartbeat=db.prepare('SELECT heartbeat FROM gmail_audit_pulse').get()?.heartbeat;
+  const stale=!heartbeat||heartbeat>now+5000||now-heartbeat>60000;
+  const jobs=db.prepare('SELECT * FROM gmail_audit_jobs WHERE account_id=?').all(id).map(j=>{
+    const p=j.progress?JSON.parse(j.progress):null;
+    const period=j.kind==='rolling'?900000:86400000;
+    const overdue=now-j.due>300000 || (p && now-p.start>period+300000) ||
+      (j.last_success&&now-j.last_success>period+300000) || j.due>now+period+5000;
+    return {kind:j.kind,last:j.last_success,next:j.due,changed:j.changed_at,checked:p?.checked,
+      error:j.error,failures:j.failures,overdue:!!overdue};
+  });
+  const gaps=db.prepare(`SELECT count(*) total,
+    count(*) FILTER(WHERE classification IN ('cashin','cashout')) financial
+    FROM gmail_audit_gaps g WHERE account_id=? AND NOT EXISTS
+    (SELECT 1 FROM gmail_messages m WHERE m.account_id=g.account_id AND m.message_id=g.message_id)`).get(id);
+  const alert=!!(gaps.total||stale||jobs.length!==2||jobs.some(j=>j.error||j.overdue||j.changed>now-86400000));
+  return {stale,jobs,gaps,alert};
+}
+
 // Read only indexed recent intake and the last 25 financial handoffs per account.
 // Legacy "malformed" observations carry no evidence of authentication.
 function ingestion(auth,ledger,now=Date.now(),production=false){
@@ -43,15 +62,16 @@ function ingestion(auth,ledger,now=Date.now(),production=false){
       else missing++;
     }
     const paused=!a.enabled||!(a.cashin||a.cashout);
+    const mailbox=production&&!paused?mailboxHealth(auth,a.id,now):null;
     const stale=!lastPulse || now-lastPulse>60000 || lastPulse>now+5000;
-    const critical=!!(clock.reason||syncError||reconciliationError||scan?.unstaged||scan?.absent||scan?.mismatch||
+    const critical=!!(mailbox?.alert||clock.reason||syncError||reconciliationError||scan?.unstaged||scan?.absent||scan?.mismatch||
       authFailures>=2||clockReview||timing||exhausted||verified>=2||malformed>=2||missing||stale);
     const status=paused?'Paused':critical?'Needs attention':verified||malformed||rejected||quarantine?'Review':
       waiting?'Projecting':samples.length?'Up to date':'Awaiting payments';
     return {id:a.id,status,alert:!!clock.reason||(!paused&&critical),verified,malformed,stale,missing,waiting,projected,
       authFailures,timing,clockReview,exhausted,quarantine,rejected,checkpoint:a.checkpoint,syncError,clock,
-      scan,scanAt:audit?.at,reconciliationError,
+      mailbox,scan,scanAt:audit?.at,reconciliationError,
       latest:samples[0]?.detected_at??null,capped:recent.length===200};
   });
 }
-module.exports={ingestion};
+module.exports={ingestion,mailboxHealth};

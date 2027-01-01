@@ -123,6 +123,25 @@ CREATE TABLE gmail_messages (
     reason TEXT, incident_at INTEGER, incident_reason TEXT, interval_seconds INTEGER NOT NULL
    );
    CREATE INDEX gmail_account_outcomes ON gmail_messages(account_id,outcome,detected_at);`,
+  `CREATE TABLE gmail_audit_pulse(singleton INTEGER PRIMARY KEY CHECK(singleton=1),heartbeat INTEGER NOT NULL);
+   CREATE TABLE gmail_audit_jobs(
+     account_id TEXT REFERENCES gmail_accounts(id),kind TEXT CHECK(kind IN ('rolling','extended')),
+     version INTEGER NOT NULL, due INTEGER NOT NULL DEFAULT 0, attempted INTEGER NOT NULL DEFAULT 0,
+     lease TEXT, until_at INTEGER, progress TEXT, previous TEXT, epochs TEXT NOT NULL DEFAULT '{}',
+     last_success INTEGER, last_step INTEGER, changed_at INTEGER, failures INTEGER DEFAULT 0, error TEXT,
+     PRIMARY KEY(account_id,kind)
+   );
+   CREATE INDEX gmail_audit_due ON gmail_audit_jobs(due,attempted);
+   CREATE TABLE gmail_audit_hits(
+     account_id TEXT,kind TEXT,scan TEXT,message_id TEXT,folder TEXT,validity TEXT,uid INTEGER,
+     received_at INTEGER,classification TEXT,reason TEXT,
+     PRIMARY KEY(account_id,kind,scan,message_id)
+   );
+   CREATE TABLE gmail_audit_gaps(
+     account_id TEXT REFERENCES gmail_accounts(id),message_id TEXT,folder TEXT,validity TEXT,uid INTEGER,
+     received_at INTEGER,classification TEXT,reason TEXT,confirmed_at INTEGER,last_seen INTEGER,
+     PRIMARY KEY(account_id,message_id)
+   );`,
 ];
 
 // Simulated transactions only. Every table is prefixed demo_ and the file is
