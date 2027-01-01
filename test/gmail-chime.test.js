@@ -508,6 +508,126 @@ test('only signed incoming Chime mail reaches DEMO selection, no amount supplied
 });
 
 const liveEnv={PICASSO_LEDGER_MODE:'production',PICASSO_PAYMENT_START_AT:'2026-01-01T00:00:00Z',PICASSO_GMAIL_PRODUCTION:'true'};
+async function incident(t){
+  const f=await fixture(dns,liveEnv);
+  t.after(()=>f.srv.close());
+  const id=await f.add(),items=[];
+  const db=f.db;
+  for(const kind of ['cashin','cashout','request','cashin']){
+    const uid=items.length+1;
+    const date='Fri, 1 Jan 2027 00:33:18 +0000';
+    const headline=headlines[kind].replaceAll('🍀','A &amp; B');
+    const source=await synthetic(kind,{date,headline,...(uid===4?{dmarc:'fail'}:{})});
+    items.push({...message(uid),source});
+    db.prepare(`INSERT INTO gmail_messages(account_id,message_id,folder,validity,uid,received_at,detected_at,outcome)
+      VALUES(?,?,'INBOX','1',?,?,?,?)`).run(id,String(uid),uid,+items.at(-1).internalDate,Date.now(),uid===2?'unsupported':'malformed');
+  }
+  db.prepare("UPDATE gmail_accounts SET validity='1',checkpoint=4 WHERE id=?").run(id);
+  f.boxes.set(account.email,{items});
+  const url='/api/gmail/accounts/'+id+'/recovery/';
+  return {...f,id,items,url,preview:async()=> (await f.admin.post(url+'preview',{})).json,
+    apply:manifest=>f.admin.post(url+'apply',{manifest,reviewed:true})};
+}
+
+test('admin preview is read-only, independently approval gated and excludes requests and authentication failures',async t=>{
+  const f=await incident(t);
+  const snapshot=()=>['gmail_accounts','gmail_messages','gmail_cashin_ready','gmail_key_cache','gmail_key_health','gmail_recovery_audit']
+    .map(table=>f.db.prepare('SELECT * FROM '+table).all());
+  const old=snapshot();
+  const report=await f.preview();
+  assert.deepEqual(report.items.map(i=>i.direction),['cashin','cashout']);
+  assert.deepEqual(report.excluded.map(i=>i.reason),['request','invalid_signature']);
+  assert.equal(report.canApply,false);
+  assert.equal((await f.apply(report.manifest)).status,409);
+  const staff=f.srv.client(),password=require('./helpers').randomPassword();
+  await f.admin.post('/api/staff',{username:'recovery.staff',password});
+  await staff.login('recovery.staff',password);
+  for(const op of ['preview','apply'])assert.equal((await staff.post(f.url+op,{})).status,403);
+  assert.equal((await staff.get('/api/gmail/health')).status,403);
+  assert.deepEqual(snapshot(),old);
+  assert.equal(f.srv.ledger.listPayments().length+f.srv.ledger.listCashouts().length,0);
+});
+
+test('approved synthetic recovery commits once, retains audit and queues pending only with no payouts',async t=>{
+  const f=await incident(t);
+  const {manifest}=await f.preview();
+  f.srv.config.gmailRecoveryApproval=manifest;
+  assert.equal((await f.preview()).canApply,true);
+  const results=await Promise.all([f.apply(manifest),f.apply(manifest)]);
+  assert.equal(results.filter(r=>r.json.queued===2).length,1);
+  assert.equal((await f.apply(manifest)).json.queued,0);
+  const audit=f.db.prepare('SELECT * FROM gmail_recovery_audit ORDER BY message_id').all();
+  assert.deepEqual(audit.map(r=>r.prior_outcome),['malformed','unsupported']);
+  assert.ok(audit.every(r=>r.manifest===manifest&&r.actor_id&&r.applied_at&&r.amount_cents===1234));
+  assert.equal(f.db.prepare('SELECT checkpoint FROM gmail_accounts').get().checkpoint,4);
+  const {ledger,events}=f.srv;
+  const p=require('../server/gmail/live').install(f.db,ledger,events,[],[],[]);
+  p.tick();p.tick();
+  assert.deepEqual(ledger.listPayments().map(x=>x.status),['pending']);
+  assert.deepEqual(ledger.listCashouts().map(x=>[x.status,x.gameId,x.alreadySent]),[['pending',null,true]]);
+  assert.equal(ledger.dueDeliveries().length,0);
+  assert.equal(ledger.calculations().Chime.running,0);
+  assert.equal(ledger.db.prepare('SELECT count(*) n FROM cashout_announcement_events').get().n,0);
+  assert.equal((await f.preview()).items.length,0);
+});
+
+test('changed overlap manifest, Gmail identity and UID validity fail closed',async t=>{
+  const f=await incident(t);
+  const {manifest}=await f.preview();
+  f.srv.config.gmailRecoveryApproval=manifest;
+  f.srv.ledger.createIncomingPayment({method:'Chime',amountCents:1234,name:'Zoë X.',receivedAt:'2027-01-01T00:33:00Z',
+    chatId:'sample',messageId:1,parserVersion:'test'});
+  assert.equal((await f.apply(manifest)).status,409);
+  const next=await f.preview();
+  assert.equal(next.items[0].matches[0].source,'telegram');
+  assert.notEqual(next.manifest,manifest);
+  f.items[0].emailId='different';
+  assert.equal((await f.preview()).items.length,1);
+  f.boxes.get(account.email).validity=2n;
+  assert.equal((await f.preview()).items.length,0);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_cashin_ready').get().n,0);
+});
+
+test('recovery excludes identities already recorded and rolls back interrupted writes',async t=>{
+  const f=await incident(t);
+  const {manifest}=await f.preview();
+  f.srv.config.gmailRecoveryApproval=manifest;
+  f.db.exec("CREATE TEMP TRIGGER stop_recovery BEFORE INSERT ON gmail_recovery_audit WHEN NEW.message_id='2' BEGIN SELECT RAISE(ABORT,'test'); END");
+  assert.equal((await f.apply(manifest)).status,409);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_cashin_ready').get().n,0);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_recovery_audit').get().n,0);
+  f.srv.ledger.db.prepare(`INSERT INTO demo_payments(id,method,name,amount_cents,status,received_at,source,gmail_account_id,gmail_message_id)
+    VALUES('old','Chime','Test',1234,'deleted','2027','gmail',?,'1')`).run(f.id);
+  const report=await f.preview();
+  assert.equal(report.items.length,1);
+  assert.equal(report.excluded[0].reason,'already_linked');
+});
+
+test('healthy mailbox with repeated authenticated failures or missing projection triggers admin warning',async t=>{
+  const f=await fixture(dns,liveEnv);
+  t.after(()=>f.srv.close());
+  await f.add();
+  const source=await synthetic('cashin',{date:'Sat, 1 Jan 2027 00:33:18 +0000'});
+  const outgoing=await synthetic('cashout',{date:'Fri, 1 Jan 2027 00:33:18 +0000'});
+  f.boxes.set(account.email,{items:[{...message(1),source},{...message(2),source},{...message(3),source:outgoing}]});
+  await f.worker.tick();
+  f.db.prepare('INSERT INTO gmail_worker_health VALUES(1,?)').run(Date.now());
+  const status=async()=> (await f.admin.get('/api/gmail/accounts')).json;
+  const result=await status();
+  assert.equal(result.accounts[0].status,'healthy');
+  assert.equal(result.ingestion[0].verified,2);
+  assert.equal(result.ingestion[0].alert,true);
+  const rows=(await f.admin.post('/api/gmail/activity',{from:0})).json.changes;
+  assert.equal(rows.filter(r=>r.authentication==='Passed'&&r.detail==='Invalid date or weekday.').length,2);
+  f.db.exec('UPDATE gmail_messages SET detected_at=0');
+  f.srv.ledger.setMeta('gmail_live_sequence',1);
+  assert.equal((await status()).ingestion[0].missing,1);
+  f.srv.ledger.setMeta('gmail_live_sequence',0);
+  require('../server/gmail/live').install(f.db,f.srv.ledger,f.srv.events,[],[],[]).tick();
+  const healthy=(await status()).ingestion[0];
+  assert.equal(healthy.alert,false);
+  assert.equal(healthy.projected,1);
+});
 test('production signed intake, Gmail payout isolation, competing accepts, Atlas and settled compensation',async t=>{
   const {startServer,randomPassword}=require('./helpers');
   const f=await fixture(dns,liveEnv);

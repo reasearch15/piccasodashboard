@@ -12,7 +12,7 @@ function flag(value, fallback) {
   return Number(value);
 }
 
-function routes(accounts, config, roles, cashin) {
+function routes(accounts, config, roles, cashin,ledger) {
   const db = accounts.db;
   const options = config.gmail;
   const available = (config.ledgerMode === 'demo' || options.production) && !!options?.key && !!(options.allowNetwork || options.factory);
@@ -114,7 +114,12 @@ function routes(accounts, config, roles, cashin) {
     });
   }
 
+  const health=()=>require('./health').ingestion(db,ledger);
   return [
+    ...(options.production ? [
+      {method:'GET',path:'/api/gmail/health',roles,noTouch:true,handler:()=>({body:{ingestion:health()}})},
+      ...require('./review').routes(accounts,ledger,config,roles)
+    ]:[]),
     ...(cashin ? [{ method:'POST',path:'/api/gmail/cashin/select',roles,handler:({req,body,user})=>{
       if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||
           Object.keys(req.headers).some(k=>k==='forwarded'||k==='x-real-ip'||k.startsWith('x-forwarded-')))
@@ -125,6 +130,7 @@ function routes(accounts, config, roles, cashin) {
     }}] : []),
     { method:'POST',path:'/api/gmail/activity',roles,handler:({body})=>({body:activity(body)}) },
     { method: 'GET', path: base, roles, handler: () => ({ body: {
+      ...(options.production && {ingestion:health()}),
       available, production:options.production, heartbeat:db.prepare('SELECT heartbeat FROM gmail_worker_health').get()?.heartbeat, cashinMode:cashin?.setting??'off', verification: require('./quarantine').summary(db), accounts: db.prepare(`SELECT id,nickname,email,enabled,cashin,cashout,start_at AS startAt,
         CASE WHEN enabled=0 THEN 'disabled' WHEN expires>? THEN 'syncing' ELSE health END AS status,
         last_error AS error,last_success AS lastSuccess,

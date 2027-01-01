@@ -95,3 +95,5 @@
 
 .gm-results .gm-select-payment{font-size:12px;padding:5px 9px}
 .receipt{flex-wrap:wrap}.receipt select{width:auto;max-width:210px}.duplicate-review{font-size:11px;padding:3px 7px;margin-top:5px}
+.gm-warning{margin:12px 0;padding:14px;border:2px solid #b42318;border-radius:10px;background:#fff1ee;color:#86180f;font-weight:600;line-height:1.5}
+.gm-review{overflow-wrap:anywhere;margin-top:12px}

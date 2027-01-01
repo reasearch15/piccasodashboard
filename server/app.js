@@ -374,7 +374,7 @@ function createApp(config) {
 
   const cashin = require('./gmail/cashin').projector(accounts.db, ledger, events, config.gmailCashin);
   const live=config.gmail.production ? require('./gmail/live').install(accounts.db,ledger,events,routes,ANY_USER,ADMIN_ONLY) : null;
-  routes.push(...require('./gmail/admin').routes(accounts, config, ADMIN_ONLY, cashin));
+  routes.push(...require('./gmail/admin').routes(accounts, config, ADMIN_ONLY, cashin,ledger));
   for (const r of routes) {
     if (!r.public && !(Array.isArray(r.roles) && r.roles.length)) throw new Error(`Route ${r.method} ${r.path} declares no roles.`);
     r.regex = new RegExp('^' + r.path.replace(/:(\w+)/g, '(?<$1>[A-Za-z0-9_-]{1,64})') + '$');
@@ -447,7 +447,7 @@ function createApp(config) {
       return send(res, 409, { code: 'frontend_outdated', error: 'The dashboard has been updated. Reload to continue.' });
     }
 
-    const auth = accounts.resolveSession(readCookie(req));
+    const auth = accounts.resolveSession(readCookie(req),{touch:!route.noTouch});
     if (!route.public) {
       if (!auth) throw new HttpError(401, 'Authentication required.');
       if (config.staffMaintenance && auth.user.role!==ADMIN && pathname!=='/api/auth/logout') throw new HttpError(503,'Staff access is paused for maintenance.');

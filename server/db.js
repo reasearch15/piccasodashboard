@@ -108,6 +108,16 @@ CREATE TABLE gmail_messages (
      FOREIGN KEY(account_id,message_id) REFERENCES gmail_messages(account_id,message_id)
    );`,
   `CREATE TABLE gmail_worker_health (singleton INTEGER PRIMARY KEY CHECK(singleton=1), heartbeat INTEGER NOT NULL);`,
+  `CREATE INDEX gmail_recent_intake ON gmail_messages(account_id,detected_at);
+   CREATE INDEX gmail_recent_ready ON gmail_cashin_ready(account_id,seq);
+   CREATE TABLE gmail_recovery_audit (
+     account_id TEXT NOT NULL, message_id TEXT NOT NULL, manifest TEXT NOT NULL,
+     prior_outcome TEXT NOT NULL, prior_reason TEXT, actor_id TEXT NOT NULL,
+     applied_at INTEGER NOT NULL, direction TEXT NOT NULL, amount_cents INTEGER NOT NULL,
+     PRIMARY KEY(account_id,message_id),
+     FOREIGN KEY(account_id,message_id) REFERENCES gmail_messages(account_id,message_id)
+   );
+   CREATE INDEX gmail_recovery_manifest ON gmail_recovery_audit(manifest);`,
 ];
 
 // Simulated transactions only. Every table is prefixed demo_ and the file is

@@ -58,7 +58,8 @@ function present(row) {
   let authentication='Not recorded';
   // Successful classifications require the verification gate. No separate
   // historical signature transcripts exist for re-verifying these messages.
-  if (direction || outcome==='request' || outcome==='direction_disabled') authentication='Passed';
+  if (direction || outcome==='request' || outcome==='direction_disabled' ||
+      Object.hasOwn(require('./quarantine').authenticatedReasons,reason)) authentication='Passed';
   else if (category==='quarantine') authentication='Pending';
   else if (['invalid_signature','revoked','malformed_key','invalid_selector'].includes(reason)) authentication='Failed';
   const detail=explain(reason) || (Object.hasOwn(fallback,outcome)?fallback[outcome]:null);

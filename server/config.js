@@ -72,6 +72,7 @@ function loadConfig(env = process.env) {
     dataDir: path.resolve(ROOT, env.PICASSO_DATA_DIR || 'data'),
     publicDir: path.join(ROOT, 'public'),
     staffMaintenance: bool(env.PICASSO_STAFF_MAINTENANCE,false,'PICASSO_STAFF_MAINTENANCE'),
+    gmailRecoveryApproval: env.PICASSO_GMAIL_RECOVERY_APPROVAL || null,
     gmail: {...require('./gmail/connection').settings(env), production:ledgerMode==='production' && env.PICASSO_GMAIL_PRODUCTION==='true'},
     gmailCashin: require('./gmail/cashin').configuration(env, ledgerMode),
     ledgerMode,

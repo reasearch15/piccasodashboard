@@ -112,12 +112,13 @@ test('additive upgrades preserve old observation, checkpoint and payment without
   for(const steps of [AUTH_MIGRATIONS,LEDGER_MIGRATIONS]){
     const db=new DatabaseSync(':memory:');
     try{
-      for(const sql of steps.slice(0,-2)) db.exec(sql);
+      const previous=steps===AUTH_MIGRATIONS?4:10;
+      for(const sql of steps.slice(0,previous)) db.exec(sql);
       if(steps===AUTH_MIGRATIONS){
         observe(db,1,{ready:false});
         db.exec('UPDATE gmail_accounts SET checkpoint=92');
         const history=db.prepare('SELECT * FROM gmail_messages').all();
-        db.exec(steps.slice(-2).join('\n'));
+        db.exec(steps.slice(previous).join('\n'));
         assert.deepEqual(db.prepare('SELECT * FROM gmail_messages').all(),history);
         assert.equal(db.prepare('SELECT checkpoint FROM gmail_accounts').get().checkpoint,92);
         assert.equal(db.prepare('SELECT count(*) n FROM gmail_cashin_ready').get().n,0);

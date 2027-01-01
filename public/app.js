@@ -483,6 +483,55 @@ function gmailVerification(button) {
     <div class="gm-line">${button('retry','Retry verification','','light',!v.pending || !view.available)}
     <span class="small">Retries use encrypted copies. Disabled accounts stay paused.</span></div></section>`;
 }
+function ingestionStatus(s){
+  if(!s)return '';
+  return `<div class="${s.alert?'gm-warning':'small'}">Payment ingestion · <strong>${safe(s.status)}</strong>
+    <div>Last 24 hours${s.capped?' (latest 200 exceptions)':''} · ${s.verified} authenticated parsing failures · ${s.malformed} other malformed</div>
+    <div>Recent payments · ${s.projected} projected · ${s.waiting} waiting · ${s.missing} missing (up to 25 checked)</div>
+    <div>Latest eligible notification · ${stamp(s.latest)}</div></div>`;
+}
+async function monitorIngestion(){
+  const banner=document.createElement('div');
+  banner.setAttribute('role','alert');
+  banner.className='gm-warning';
+  banner.hidden=true;
+  $('content').before(banner);
+  async function check(){
+    try{
+      if(document.hidden)return;
+      const {ingestion}=await api('/api/gmail/health');
+      const issues=ingestion.filter(x=>x.alert);
+      banner.hidden=!issues.length;
+      banner.textContent=issues.length?'Gmail ingestion needs attention. '+issues.map(x=>
+        [x.stale?'Worker heartbeat overdue':'',x.verified?x.verified+' authenticated notifications rejected':'',
+          x.malformed?x.malformed+' malformed notifications':'',x.missing?x.missing+' missing projections':''].filter(Boolean).join(', ')
+      ).join(' · ')+'. Check Gmail Management before relying on payment queues.':'';
+      for(const s of ingestion){
+        const el=$('ingestion-'+s.id);
+        if(el)el.innerHTML=ingestionStatus(s);
+      }
+    }catch{
+      banner.hidden=false;
+      banner.textContent='Payment ingestion health unavailable. Check Gmail Management.';
+    }finally{setTimeout(check,30000);}
+  }
+  await check();
+}
+let mailReview=null;
+function reviewPanel(id,button){
+  const report=mailReview?.id===id?mailReview:null;
+  if(!report)return button('previewmail','Preview rejected mail',id);
+  return `<section class="gm-review"><h3>Recovery preview · no changes made</h3>
+    <p>${report.items.length} eligible · ${report.excluded.length} excluded. Review possible duplicates before approval.</p>
+    ${report.items.map(i=>`<div class="panel"><strong>${safe(i.direction)} · ${money(i.cents)} · ${safe(i.name)}</strong>
+      <div>${stamp(i.at)} · ${safe(i.ref)} · ${i.matchCount} possible overlaps</div>
+      ${i.matches.map(m=>`<div class="small">${safe(m.id)} · ${safe(m.source)} · ${safe(m.status)} · ${stamp(m.at)}</div>`).join('')}</div>`).join('')}
+    ${report.excluded.map(x=>`<div class="small">${safe(x.ref)} · ${safe(x.reason)}</div>`).join('')}
+    <p>Manifest · ${safe(report.manifest||'None')}</p>
+    ${report.canApply?button('applymail','Queue approved receipts',id,'danger'):''}
+    ${report.next?button('nextmail','Next page',id):''}
+    ${button('closemail','Close preview',id)}</section>`;
+}
 function gmail() {
   const edit = view.accounts.find(a => a.id === gmailEdit);
   const button = (action, label, id='', style='light', disabled=false) =>
@@ -502,7 +551,8 @@ function gmail() {
     <p class="small">Saving tests new credentials first. Moving the start date earlier rescans the inbox.</p>
     <div class="gm-line">${button('save','Save account',edit?.id,'')}${button('validate','Test connection',edit?.id)}${button('cancel','Cancel')}</div></div>` : '';
   const list = view.accounts.map(a => `<section class="panel gm-account">
-    <div class="gm-line"><h2>${safe(a.nickname)}</h2><span class="pill gm-${safe(a.status)}">${safe(a.status.replaceAll('_',' '))}</span></div>
+    <div class="gm-line"><h2>${safe(a.nickname)}</h2><span>Mailbox · <span class="pill gm-${safe(a.status)}">${safe(a.status.replaceAll('_',' '))}</span></span></div>
+    <div id="ingestion-${safe(a.id)}">${ingestionStatus(view.ingestion?.find(s=>s.id===a.id))}</div>
     <div class="small">${safe(a.email)}</div>
     <div class="gm-grid gm-stats">
       <div>Detection<strong>${[a.cashin && 'Cash-in', a.cashout && 'Cash-out'].filter(Boolean).join(' · ') || 'Off'}</strong></div>
@@ -512,7 +562,8 @@ function gmail() {
     ${a.error ? `<p class="gm-error">Last error · ${safe(a.error.replaceAll('_',' '))}</p>` : ''}
     <div class="gm-line">${button('sync','Sync now',a.id,'',!a.enabled||!(a.cashin||a.cashout)||a.status==='syncing')}
     ${button('test','Test connection',a.id)}${button('open','Edit',a.id)}${button('switch',a.enabled?'Disable':'Enable',a.id)}
-    ${button('remove','Remove',a.id,'danger')}</div></section>`).join('');
+    ${button('remove','Remove',a.id,'danger')}</div>
+    ${view.production&&a.enabled?reviewPanel(a.id,button):''}</section>`).join('');
   return `<div class="gm-wrap"><div class="gm-head"><div><b>${view.production?'Live Chime · '+(Date.now()-view.heartbeat<60000?'Worker online':'Check worker'):view.cashinMode==='off'?'Shadow mode · Read-only':'Demo cash-in · '+safe(view.cashinMode)}</b>
     <div class="small">${view.production?'Verified payments enter Payments and Cash Out for staff review.':view.cashinMode==='forward'?'New eligible Chime receipts enter pending demo Payments.':view.cashinMode==='selected'?'Select individual Chime cash-ins in Detected Emails to add them to demo Payments.':'Inbox checks cannot create transactions or publish announcements.'}</div></div>
     <div class="gm-line">${button('refresh','Refresh')}${button('open','Add account','','',!view.available)}</div></div>
@@ -526,6 +577,19 @@ function gmailFields() {
     startAt:new Date($('gm-start').value).toISOString() };
 }
 const gmailActions = {
+  async gmpreviewmail(id,after=0){
+    note('Checking original messages in read-only mode…');
+    mailReview={id,after,...await post(gmailBase+'/'+id+'/recovery/preview',{after})};
+  },
+  async gmnextmail(id){await gmailActions.gmpreviewmail(id,mailReview.next);},
+  gmclosemail(){mailReview=null;},
+  async gmapplymail(id){
+    if(!mailReview?.canApply||mailReview.id!==id||!confirm('Have you reviewed all overlaps? Queue this approved set for pending review only?'))return;
+    const {manifest,after}=mailReview;
+    const result=await post(gmailBase+'/'+id+'/recovery/apply',{manifest,after,reviewed:true});
+    mailReview=null;
+    note(result.queued+' receipts queued for review.');
+  },
   gmrefresh(){},
   async gmretry(){
     const {queued}=await post('/api/gmail/verification/retry');
@@ -772,6 +836,7 @@ $('logout').onclick=async()=>{try{await post('/api/auth/logout')}catch{}location
 (async()=>{try{session=await api('/api/session')}catch{return}
   // Staff never receive admin-only navigation: it is removed, not just hidden.
   if(!admin())document.querySelectorAll('.admin-only').forEach(x=>x.remove());
+  if(admin()&&session.gmailLive)monitorIngestion();
   const live=session.dataMode==='production';if(live){$('reset')?.remove();document.querySelector('header .muted').textContent='Live ledger';document.querySelector('.foot').textContent='Live ledger · Server-side authentication and authorization · Payments require staff/admin acceptance.'}
   $('session-label').textContent=`${session.user.username} · ${admin()?'Admin':'Staff'} · ${live?'Live':'Demo'}`;render();connectLive();refreshAttentionCount()})();
 async function refreshAttentionCount(){if(!admin())return;try{setAttentionCount((await api('/api/attention')).pendingCount)}catch{}}

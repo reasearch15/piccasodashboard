@@ -104,7 +104,18 @@ function summary(db) {
     lastRecovery:h?.last_recovery??null,detail:explain(reason),
     status:q.quarantined||activeFailure?'Needs attention':h?.last_refresh?'Available':'Awaiting verification'};
 }
+const authenticatedReasons={
+    invalid_mime_structure:'Invalid MIME structure.',invalid_transfer_encoding:'Invalid transfer encoding.',
+    invalid_text_encoding:'Invalid text encoding.',invalid_subject:'Invalid subject encoding.',
+    unsupported_date_format:'Unexpected UTC date format.',invalid_notification_date:'Invalid date or weekday.',
+    body_mismatch:'Plain text and HTML summaries disagree.',
+    unsupported_payment_template:'Unsupported Chime notification template.',
+    ambiguous_payment_state:'Unclear payment status or conflicting content.',
+    notification_decode_error:'Unable to decode authenticated notification.'
+};
 const explanations={
+    ...authenticatedReasons,
+    invalid_envelope:'Invalid mail envelope.',authentication_error:'Unable to complete sender verification.',
     account_removed:'Account removed. Retained email discarded.',
     revoked:'Signing key revoked. Message rejected.', malformed_key:'Invalid public key. Message rejected.',
     invalid_selector:'Unapproved signing domain or invalid selector.',invalid_signature:'Sender or signature checks failed.',
@@ -115,4 +126,4 @@ const explanations={
     decryption_error:'Cannot decrypt retained mail. Check worker key configuration.'
   };
 function explain(reason) { return Object.hasOwn(explanations,reason) ? explanations[reason] : null; }
-module.exports={recovery,guarded,summary,explain};
+module.exports={recovery,guarded,summary,explain,authenticatedReasons};
