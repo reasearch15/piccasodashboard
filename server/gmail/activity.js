@@ -61,7 +61,7 @@ function present(row) {
   if (direction || outcome==='request' || outcome==='direction_disabled' ||
       Object.hasOwn(require('./quarantine').authenticatedReasons,reason)) authentication='Passed';
   else if (category==='quarantine') authentication='Pending';
-  else if (['invalid_signature','revoked','malformed_key','invalid_selector'].includes(reason)) authentication='Failed';
+  else if (['invalid_signature','signature_expired','revoked','malformed_key','invalid_selector'].includes(reason)) authentication='Failed';
   const detail=explain(reason) || (Object.hasOwn(fallback,outcome)?fallback[outcome]:null);
   return {nickname,customer:direction?customer:null,amountCents:direction && Number.isSafeInteger(cents) && cents>0 ? cents:null,
     received,notificationAt:signedDate,direction,category,authentication,detail};

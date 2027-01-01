@@ -70,8 +70,11 @@ function install(auth,ledger,events,routes,users,admins){
   }
   require('./corrections').install(ledger,routes,admins);
   let timer;
+  const audit=require('./reconcile').reconciliation(auth,ledger);
   function run(){
-    try{tick();}catch{console.error('Gmail projection failed. Retrying from committed sequence.');}
+    try{tick();audit.state.projectionError=false;}
+    catch{audit.state.projectionError=true;console.error('Gmail projection failed. Retrying from committed sequence.');}
+    audit.tick();
   }
   return {tick,start(){run();timer=setInterval(run,3000);timer.unref();},stop(){clearInterval(timer);}};
 }

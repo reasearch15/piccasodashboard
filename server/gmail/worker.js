@@ -63,10 +63,14 @@ function createWorker(db, options) {
             const mail = await client.fetchOne(String(uid), { uid:true, source:{ maxLength:MAX_BYTES+1 } }, { uid:true });
             if (!mail?.source || mail.uid !== uid || String(mail.emailId) !== message) throw new Error();
             source = mail.source;
-            result = await inspect(source,a,options.registry,message,keys);
+            // Gmail INTERNALDATE may signal a lagging server, never a time
+            // source for DKIM. Retain the original for a later full check.
+            if(options.clock && received>Date.now()+30000) options.clock.alarm('receipt_ahead');
+            if(!options.clock?.unsafe()) result = await inspect(source,a,options.registry,message,keys);
           }
           transaction(db, () => {
             guard();
+            if(source && options.clock?.unsafe()) result={outcome:'quarantine',reason:'clock_unreliable'};
             result=guarded(result);
             db.prepare(`INSERT INTO gmail_messages(account_id,message_id,folder,validity,uid,received_at,detected_at,outcome,candidate,verification_reason)
               VALUES(?,?,'INBOX',?,?,?,?,?,?,?)`).run(a.id,message,validity,uid,received,Date.now(),result.outcome,
@@ -75,9 +79,14 @@ function createWorker(db, options) {
             if (result.outcome==='quarantine') quarantine.retain(a,message,source,result.reason);
             db.prepare('UPDATE gmail_accounts SET validity=?,checkpoint=? WHERE id=?').run(validity,uid,a.id);
           });
+          if(options.clock?.unsafe()) break;
         }
         transaction(db, () => {
           guard();
+          if(options.clock?.unsafe()){
+            db.prepare("UPDATE gmail_accounts SET lease=NULL,expires=NULL,health='catching_up',due=0 WHERE id=?").run(a.id);
+            return;
+          }
           const more = ids.length > batch.length;
           const now = Date.now();
           db.prepare(`UPDATE gmail_accounts SET lease=NULL,expires=NULL,validity=?,checkpoint=?,failures=0,
@@ -87,13 +96,17 @@ function createWorker(db, options) {
       });
     } catch (e) {
       const error = reason(e);
-      const due = error === 'connection_failed' ? Date.now()+Math.min(900000,30000*2**Math.min(5,a.failures)) : null;
+      const due = options.clock?.unsafe()?0:error === 'connection_failed' ? Date.now()+Math.min(900000,30000*2**Math.min(5,a.failures)) : null;
       db.prepare(`UPDATE gmail_accounts SET lease=NULL,expires=NULL,failures=failures+1,
         last_error=?,health=?,due=? WHERE id=? AND lease=?`).run(error,error,due,a.id,a.lease);
     }
   }
   let recovering = false;
   async function tick() {
+    if(options.clock){
+      await options.clock.poll();
+      if(options.clock.unsafe())return;
+    }
     const work = [];
     if (!recovering) {
       recovering = true;
@@ -116,6 +129,7 @@ if (require.main === module) {
     process.exit(1);
   }
   const db=openAuthDb(config.dataDir);
+  if(config.gmail.production) config.gmail.clock=require('./clock').monitor(db,config.gmail.interval);
   const worker = createWorker(db,config.gmail);
   const pulse=()=>db.prepare('INSERT OR REPLACE INTO gmail_worker_health VALUES(1,?)').run(Date.now());
   pulse();

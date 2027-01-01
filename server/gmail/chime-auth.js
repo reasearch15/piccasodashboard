@@ -62,7 +62,9 @@ async function verify(raw,rows) {
   const signatures = verified.results.filter(r => r.signingDomain === 'chime.com');
   if (signatures.length !== 1) return false;
   const sig = signatures[0];
-  if (sig.status.result !== 'pass' || !sig.signatureTimeValid || sig.canonBodyLengthLimited ||
+  if (sig.status.result==='neutral' && sig.status.comment==='expired')
+    throw new KeyError('signature_expired',false);
+  if (sig.status.result !== 'pass' || sig.canonBodyLengthLimited ||
       sig.algo !== 'rsa-sha256' || sig.format !== 'relaxed/simple') return false;
   const signed = sig.signingHeaders.keys.toLowerCase().split(/:\s*/);
   if (!['from','to','reply-to','date','subject','mime-version','content-type','message-id'].every(k => signed.includes(k)))
@@ -73,9 +75,12 @@ async function verify(raw,rows) {
       seal.signature.status.result !== 'pass') return false;
   const auth = seal.authenticationResults;
   const results = [auth.dkim].flat().filter(r => r?.header?.i === '@chime.com');
-  return auth.mta === 'mx.google.com' && auth.spf?.result === 'pass' &&
+  const aligned = auth.mta === 'mx.google.com' && auth.spf?.result === 'pass' &&
     auth.dmarc?.result === 'pass' && auth.dmarc.header?.from === 'chime.com' &&
     results.length === 1 && results[0].result === 'pass' && results[0].header.s === sig.selector &&
     results[0].header.b === sig.signature.slice(0, 8);
+  if (aligned && !sig.signatureTimeValid)
+    throw new KeyError(Date.parse(sig.signTime)>Date.now()?'signature_timestamp_in_future':'signature_time_invalid');
+  return aligned;
 }
 module.exports = { authentic };

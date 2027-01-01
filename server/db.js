@@ -118,6 +118,11 @@ CREATE TABLE gmail_messages (
      FOREIGN KEY(account_id,message_id) REFERENCES gmail_messages(account_id,message_id)
    );
    CREATE INDEX gmail_recovery_manifest ON gmail_recovery_audit(manifest);`,
+  `CREATE TABLE gmail_clock_health (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), checked INTEGER NOT NULL,
+    reason TEXT, incident_at INTEGER, incident_reason TEXT, interval_seconds INTEGER NOT NULL
+   );
+   CREATE INDEX gmail_account_outcomes ON gmail_messages(account_id,outcome,detected_at);`,
 ];
 
 // Simulated transactions only. Every table is prefixed demo_ and the file is

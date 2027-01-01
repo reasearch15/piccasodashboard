@@ -3,7 +3,14 @@ const {authenticatedReasons}=require('./quarantine');
 
 // Read only indexed recent intake and the last 25 financial handoffs per account.
 // Legacy "malformed" observations carry no evidence of authentication.
-function ingestion(auth,ledger,now=Date.now()){
+function ingestion(auth,ledger,now=Date.now(),production=false){
+  const clock=production?require('./clock').health(auth,now):{};
+  const audit=require('./reconcile').reports.get(auth);
+  const totals=auth.prepare(`SELECT count(*) rejected,
+    count(*) FILTER(WHERE verification_reason='invalid_signature' AND received_at>detected_at+60000) clockReview,
+    count(*) FILTER(WHERE verification_reason IN ('retry_limit','retention_expired','storage_limit')) exhausted
+    FROM gmail_messages WHERE account_id=? AND outcome IN ('malformed','suspicious','oversize')`);
+  const held=auth.prepare('SELECT count(*) n FROM gmail_quarantine WHERE account_id=?');
   const cursor=Number(ledger.meta('gmail_live_sequence')??0);
   const lastPulse=auth.prepare('SELECT heartbeat FROM gmail_worker_health').get()?.heartbeat;
   const misses=auth.prepare(`SELECT outcome,verification_reason FROM gmail_messages
@@ -16,8 +23,16 @@ function ingestion(auth,ledger,now=Date.now()){
     cashin:ledger.db.prepare("SELECT 1 FROM demo_payments WHERE source='gmail' AND gmail_account_id=? AND gmail_message_id=?"),
     cashout:ledger.db.prepare('SELECT 1 FROM demo_cashouts WHERE gmail_account_id IS NOT NULL AND gmail_account_id=? AND gmail_message_id=?')
   };
-  return auth.prepare('SELECT id,enabled,cashin,cashout FROM gmail_accounts WHERE removed_at IS NULL').all().map(a=>{
+  return auth.prepare('SELECT id,enabled,cashin,cashout,checkpoint,last_success,failures,health FROM gmail_accounts WHERE removed_at IS NULL').all().map(a=>{
+    const {rejected,exhausted,clockReview}=totals.get(a.id);
+    const quarantine=held.get(a.id).n;
+    const scan=audit?.results.get(a.id);
+    const reconciliationError=!!(audit?.error||audit?.projectionError);
+    const syncError=!!(a.failures||a.last_success>now+5000||
+      (production&&(!a.last_success||now-a.last_success>Math.max(180000,(clock.interval_seconds||30)*3000))));
     const recent=misses.all(a.id,now-86400000);
+    const authFailures=recent.filter(r=>r.outcome==='suspicious').length;
+    const timing=recent.filter(r=>['signature_timestamp_in_future','signature_time_invalid','clock_unreliable'].includes(r.verification_reason)).length;
     const verified=recent.filter(x=>Object.hasOwn(authenticatedReasons,x.verification_reason)).length;
     const malformed=recent.filter(x=>x.outcome==='malformed'&&!Object.hasOwn(authenticatedReasons,x.verification_reason)).length;
     const samples=candidates.all(a.id);
@@ -28,11 +43,14 @@ function ingestion(auth,ledger,now=Date.now()){
       else missing++;
     }
     const paused=!a.enabled||!(a.cashin||a.cashout);
-    const stale=!lastPulse || now-lastPulse>60000;
-    const critical=verified>=2 || malformed>=2 || missing>0 || stale;
-    const status=paused?'Paused':critical?'Needs attention':verified||malformed||recent.some(x=>x.outcome==='quarantine')?'Review':
+    const stale=!lastPulse || now-lastPulse>60000 || lastPulse>now+5000;
+    const critical=!!(clock.reason||syncError||reconciliationError||scan?.unstaged||scan?.absent||scan?.mismatch||
+      authFailures>=2||clockReview||timing||exhausted||verified>=2||malformed>=2||missing||stale);
+    const status=paused?'Paused':critical?'Needs attention':verified||malformed||rejected||quarantine?'Review':
       waiting?'Projecting':samples.length?'Up to date':'Awaiting payments';
-    return {id:a.id,status,alert:!paused&&critical,verified,malformed,stale,missing,waiting,projected,
+    return {id:a.id,status,alert:!!clock.reason||(!paused&&critical),verified,malformed,stale,missing,waiting,projected,
+      authFailures,timing,clockReview,exhausted,quarantine,rejected,checkpoint:a.checkpoint,syncError,clock,
+      scan,scanAt:audit?.at,reconciliationError,
       latest:samples[0]?.detected_at??null,capped:recent.length===200};
   });
 }

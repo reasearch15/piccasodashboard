@@ -487,6 +487,10 @@ function ingestionStatus(s){
   if(!s)return '';
   return `<div class="${s.alert?'gm-warning':'small'}">Payment ingestion · <strong>${safe(s.status)}</strong>
     <div>Last 24 hours${s.capped?' (latest 200 exceptions)':''} · ${s.verified} authenticated parsing failures · ${s.malformed} other malformed</div>
+    <div>Clock · ${safe(s.clock?.reason|| (s.clock?.checked?'synchronized':'awaiting sample'))} · Checkpoint ${s.checkpoint??'—'}${s.syncError?' · Check mailbox synchronization':''}</div>
+    ${s.clock?.incident_at?'<div>Last clock alert · '+safe(s.clock.incident_reason)+' · '+stamp(s.clock.incident_at)+'</div>':''}
+    <div>${s.authFailures||0} recent suspicious · ${s.quarantine||0} quarantined · ${s.rejected||0} unresolved rejections · ${s.exhausted||0} retry or retention limits</div>
+    <div>Ledger reconciliation · ${s.reconciliationError?'Check projection and reconciliation logs':s.scanAt?stamp(s.scanAt):'waiting for first pass'} · ${s.scan?.checked||0} checked · ${s.scan?.unstaged||0} unstaged · ${s.scan?.absent||0} absent · ${s.scan?.mismatch||0} mismatched</div>
     <div>Recent payments · ${s.projected} projected · ${s.waiting} waiting · ${s.missing} missing (up to 25 checked)</div>
     <div>Latest eligible notification · ${stamp(s.latest)}</div></div>`;
 }
@@ -503,7 +507,12 @@ async function monitorIngestion(){
       const issues=ingestion.filter(x=>x.alert);
       banner.hidden=!issues.length;
       banner.textContent=issues.length?'Gmail ingestion needs attention. '+issues.map(x=>
-        [x.stale?'Worker heartbeat overdue':'',x.verified?x.verified+' authenticated notifications rejected':'',
+        [x.clock?.reason?'Server clock unreliable ('+x.clock.reason+'). Verify NTP and worker time':'',
+          x.syncError?'Check synchronization and checkpoint':'',x.authFailures?x.authFailures+' suspicious notifications':'',
+          x.clockReview?x.clockReview+' clock-related rejections awaiting review':'',
+          x.timing?'Check signature time and quarantine':'',x.exhausted?'Review exhausted retries or retention limits':'',
+          x.reconciliationError||x.scan?.unstaged||x.scan?.absent||x.scan?.mismatch?'Check ledger reconciliation':'',
+          x.stale?'Worker heartbeat overdue':'',x.verified?x.verified+' authenticated notifications rejected':'',
           x.malformed?x.malformed+' malformed notifications':'',x.missing?x.missing+' missing projections':''].filter(Boolean).join(', ')
       ).join(' · ')+'. Check Gmail Management before relying on payment queues.':'';
       for(const s of ingestion){
@@ -513,7 +522,7 @@ async function monitorIngestion(){
     }catch{
       banner.hidden=false;
       banner.textContent='Payment ingestion health unavailable. Check Gmail Management.';
-    }finally{setTimeout(check,30000);}
+    }finally{setTimeout(check,5000);}
   }
   await check();
 }

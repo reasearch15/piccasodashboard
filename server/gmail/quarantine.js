@@ -58,6 +58,7 @@ function recovery(db,options,keys) {
     });
   }
   async function retry() {
+    if (options.clock?.unsafe()) return;
     const row=claim();
     if (!row) return;
     const {account_id:id,message_id:message}=row;
@@ -80,6 +81,10 @@ function recovery(db,options,keys) {
       if (!db.prepare(`SELECT 1 FROM gmail_quarantine q JOIN gmail_accounts a ON a.id=q.account_id
         WHERE q.lease=? AND q.lease_until>? AND q.expires>? AND a.enabled=1 AND a.version=?`)
         .get(row.lease,now,now,row.version)) return;
+      if(options.clock?.unsafe()) {
+        db.prepare('UPDATE gmail_quarantine SET lease=NULL,lease_until=NULL WHERE lease=?').run(row.lease);
+        return;
+      }
       result=guarded(result);
       if (result.outcome!=='quarantine') return finish(id,message,result);
       const tries=row.attempts+1;
@@ -114,6 +119,10 @@ const authenticatedReasons={
     notification_decode_error:'Unable to decode authenticated notification.'
 };
 const explanations={
+    signature_timestamp_in_future:'Signature is in the future. Waiting for fresh verification.',
+    signature_time_invalid:'Signature time invalid or in the future. Waiting for full verification.',
+    signature_expired:'Signature expired. Review the original and server time.',
+    clock_unreliable:'Server time unreliable. Waiting for synchronization and fresh verification.',
     ...authenticatedReasons,
     invalid_envelope:'Invalid mail envelope.',authentication_error:'Unable to complete sender verification.',
     account_removed:'Account removed. Retained email discarded.',

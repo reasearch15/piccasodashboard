@@ -59,12 +59,19 @@ function compare(ledger,items){
 }
 
 async function preview(auth,ledger,options,id,after=0){
+  const checkClock=()=>{
+    if(!options.factory && require('./clock').health(auth).reason)
+      fail('Wait for a healthy worker clock before reviewing receipts.');
+  };
+  checkClock();
   if(!Number.isSafeInteger(after)||after<0)fail('Invalid review cursor.');
   const account=auth.prepare(`SELECT a.*,c.nonce,c.tag,c.encrypted FROM gmail_accounts a
     JOIN gmail_credentials c ON c.account_id=a.id WHERE a.id=? AND a.enabled=1 AND a.removed_at IS NULL`).get(id);
   if(!account)fail('An active mailbox is required.');
   const rows=auth.prepare(`SELECT rowid AS observation,* FROM gmail_messages WHERE account_id=? AND rowid>?
-    AND outcome IN ('malformed','unsupported') AND candidate IS NULL ORDER BY rowid LIMIT ?`).all(id,after,pageSize+1);
+    AND (outcome IN ('malformed','unsupported') OR
+      (outcome='suspicious' AND verification_reason='invalid_signature' AND received_at>detected_at+60000))
+    AND candidate IS NULL ORDER BY rowid LIMIT ?`).all(id,after,pageSize+1);
   const next=rows.length>pageSize?rows[pageSize-1].observation:null;
   const entries=[],items=[],excluded=[];
   if(!rows.length)return {manifest:null,items,excluded,next,entries};
@@ -113,6 +120,7 @@ async function preview(auth,ledger,options,id,after=0){
       entry.result.checkKeys();
       delete entry.raw;
     }
+    checkClock();
     const manifest=items.length?digest([id,account.version,after,items,entries.map(e=>[e.row.message_id,e.rawHash])]):null;
     return {manifest,items,excluded,next,entries,version:account.version};
   }finally{db.close();}

@@ -63,7 +63,7 @@ async function synthetic(kind,options={}) {
   ].join('\r\n');
   const signed=await dkimSign(raw,{canonicalization:'relaxed/simple',algorithm:'rsa-sha256',
     headerList:'From:Reply-To:To:Subject:MIME-Version:Content-Type:Message-ID:Date',
-    signatureData:[chimeSigner]});
+    signTime:options.signTime,signatureData:[chimeSigner]});
   assert.equal(signed.errors.length,0);
   const prefix=signed.signatures.match(/;\s*b=([a-z0-9+/]{8})/i)[1];
   const authResults='mx.google.com; dkim='+(options.dkim||'pass')+' header.i=@chime.com header.s='+chimeSigner.selector+' header.b="'+prefix+
@@ -508,6 +508,108 @@ test('only signed incoming Chime mail reaches DEMO selection, no amount supplied
 });
 
 const liveEnv={PICASSO_LEDGER_MODE:'production',PICASSO_PAYMENT_START_AT:'2026-01-01T00:00:00Z',PICASSO_GMAIL_PRODUCTION:'true'};
+test('wall steps in either direction pause intake until two independent successful clock samples',async()=>{
+  const db=memory();
+  let elapsed=0,offset=0,problem=null;
+  const clock=require('../server/gmail/clock').monitor(db,30,{
+    steady:()=>elapsed,wall:()=>10000000+elapsed+offset,sample:async()=>problem});
+  for(const jump of [0,3855000,-3855000]){
+    offset+=jump;
+    assert.equal(clock.unsafe(),jump>0?'forward_jump':jump<0?'backward_jump':'checking');
+    await clock.poll();
+    assert.ok(clock.unsafe());
+    elapsed+=6000;
+    await clock.poll();
+    assert.equal(clock.unsafe(),null);
+  }
+  problem='ntp_unreliable';elapsed+=31000;await clock.poll();
+  assert.equal(clock.unsafe(),problem);
+  db.close();
+});
+
+test('future signed notification quarantines but forged content stays rejected',async()=>{
+  const raw=await synthetic('cashout',{signTime:new Date(Date.now()+3855000)});
+  const result=await read(raw);
+  assert.equal(result.outcome,'quarantine');
+  assert.equal(result.reason,'signature_timestamp_in_future');
+  const altered=Buffer.concat([raw,Buffer.from('tampered')]);
+  assert.equal((await read(altered)).outcome,'suspicious');
+});
+
+test('inflight clock alarm retains encrypted originals, blocks retry, resumes exactly once',async t=>{
+  const f=await fixture(dns,liveEnv);
+  t.after(()=>f.srv.close());
+  await f.add();
+  let fault=null;
+  const clock={unsafe:()=>fault,alarm:r=>{fault=r;},poll:async()=>{}};
+  const worker=createWorker(f.db,{...f.srv.config.gmail,clock});
+  const items=[{...message(1),internalDate:new Date(Date.now()+3855000),source:await synthetic('cashout')},
+    {...message(2),source:await synthetic('cashin')}];
+  f.boxes.set(account.email,{items});
+  await worker.tick();
+  const q=f.db.prepare('SELECT * FROM gmail_quarantine').get();
+  assert.equal(q.reason,'clock_unreliable');
+  assert.ok(!Buffer.from(q.ciphertext).includes('Delivered-To'));
+  assert.equal(f.db.prepare('select checkpoint from gmail_accounts').get().checkpoint,1);
+  f.db.exec('UPDATE gmail_quarantine SET due=0');
+  await worker.tick();
+  assert.equal(f.db.prepare('SELECT attempts FROM gmail_quarantine').get().attempts,0);
+  fault=null;
+  await worker.tick();await worker.tick();
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_quarantine').get().n,0);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_cashin_ready').get().n,2);
+  assert.equal(f.db.prepare('select checkpoint from gmail_accounts').get().checkpoint,2);
+});
+
+test('legacy clock review requires receipt skew and complete fresh authentication',async t=>{
+  const f=await incident(t);
+  f.db.exec("UPDATE gmail_messages SET outcome='suspicious',verification_reason='invalid_signature',detected_at=received_at-3855000");
+  f.db.exec("UPDATE gmail_messages SET detected_at=received_at WHERE uid=1");
+  const p=await f.preview();
+  assert.deepEqual(p.items.map(x=>x.direction),['cashout']);
+  assert.deepEqual(p.excluded.map(x=>x.reason),['request','invalid_signature']);
+  assert.equal((await f.apply(p.manifest)).status,409);
+});
+
+test('future DKIM time retries the same signed bytes and stages once when time catches up',async t=>{
+  const f=await fixture(dns,liveEnv);
+  t.after(()=>f.srv.close());
+  await f.add();
+  const at=Date.now()+2500;
+  const source=await synthetic('cashin',{signTime:new Date(at)});
+  f.boxes.set(account.email,{items:[{...message(1),source}]});
+  await f.worker.tick();
+  assert.equal(f.db.prepare('SELECT reason FROM gmail_quarantine').get().reason,'signature_timestamp_in_future');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_cashin_ready').get().n,0);
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,at-Date.now()+50)));
+  f.db.exec('UPDATE gmail_quarantine SET due=0');
+  await f.worker.tick();await f.worker.tick();
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_quarantine').get().n,0);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM gmail_cashin_ready').get().n,1);
+  assert.equal(f.db.prepare('SELECT activity_class FROM gmail_messages').get().activity_class,'cashin');
+});
+
+test('read-only reconciliation finds pre-stage gaps and reports suspicious spikes and clock faults',async t=>{
+  const f=await incident(t);
+  const {db,srv,id}=f;
+  db.exec("UPDATE gmail_messages SET outcome='suspicious',verification_reason='invalid_signature'");
+  const now=Date.now();
+  db.prepare("UPDATE gmail_messages SET outcome='shadow',candidate=?,verification_reason=NULL WHERE uid=1")
+    .run(JSON.stringify({direction:'cashin',amountCents:1234,status:'completed'}));
+  db.prepare("INSERT INTO gmail_clock_health VALUES(1,?,'forward_jump',?,'forward_jump',30)").run(now,now);
+  db.prepare('INSERT INTO gmail_worker_health VALUES(1,?)').run(now);
+  db.prepare('UPDATE gmail_accounts SET last_success=?').run(now);
+  const scan=require('../server/gmail/reconcile').reconciliation(db,srv.ledger);
+  const before=db.prepare('select total_changes() n').get().n;
+  scan.tick(now);
+  const s=require('../server/gmail/health').ingestion(db,srv.ledger,now,true)[0];
+  assert.equal(s.clock.reason,'forward_jump');
+  assert.equal(s.authFailures,3);
+  assert.equal(s.scan.unstaged,1);
+  assert.equal(s.scan.absent,1);
+  assert.equal(s.alert,true);
+  assert.equal(db.prepare('select total_changes() n').get().n,before);
+});
 async function incident(t){
   const f=await fixture(dns,liveEnv);
   t.after(()=>f.srv.close());

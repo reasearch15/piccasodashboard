@@ -114,7 +114,7 @@ function routes(accounts, config, roles, cashin,ledger) {
     });
   }
 
-  const health=()=>require('./health').ingestion(db,ledger);
+  const health=()=>require('./health').ingestion(db,ledger,Date.now(),!options.factory);
   return [
     ...(options.production ? [
       {method:'GET',path:'/api/gmail/health',roles,noTouch:true,handler:()=>({body:{ingestion:health()}})},
