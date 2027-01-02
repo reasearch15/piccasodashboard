@@ -668,6 +668,48 @@ test('mailbox audit failed authentication cannot create a financial draft or lea
   assert.equal((await staff.get('/api/gmail/health')).status,403);
   for(const op of ['preview','apply'])assert.equal((await staff.post(f.url+op,{gaps:true})).status,403);
 });
+test('production ignored NTP reply needs independent confirmation and expires after two polls',async()=>{
+  const {createProbe,monitor}=require('../server/gmail/clock');
+  let t=Date.parse('2027-01-02T10:02:40Z'),delta=605,offline=false;
+  const ntp={synced:true,mtime:Date.parse('2027-01-02T09:06:54.356Z'),pollMs:2048000};
+  const logs=[];
+  const sample=createProbe({state:async()=>ntp,now:()=>t,log:(...x)=>logs.push(x),
+    verify:async()=>{if(offline)throw Error('timeout');return t-delta;}});
+  assert.equal(await sample(),null);
+  assert.match(logs[0][1],/stale marker/);
+  ntp.pollMs=1024000;
+  assert.equal(await sample(),'ntp_marker_expired');
+  ntp.pollMs=2048000;
+  for(delta of [-10001,10001])assert.equal(await sample(),'external_skew');
+  delta=0;ntp.synced=false;
+  assert.equal(await sample(),'ntp_unreliable');
+  ntp.synced=true;
+  const db=memory(),clock=monitor(db,30,{sample,steady:()=>t,wall:()=>t});
+  offline=true;await clock.poll();
+  assert.equal(clock.unsafe(),'probe_failed');
+  offline=false;t+=6000;await clock.poll();assert.ok(clock.unsafe());
+  t+=6000;await clock.poll();assert.equal(clock.unsafe(),null);
+  ntp.mtime=t+5001;assert.equal(await sample(),'ntp_unreliable');
+  ntp.mtime=t;ntp.pollMs=NaN;assert.equal(await sample(),'probe_failed');
+  db.close();
+});
+
+test('clock recovery releases rolling audit before its backoff expires',async t=>{
+  const f=await auditFixture(t);
+  await f.run();
+  f.advance(901000);
+  f.db.exec("UPDATE gmail_clock_health SET reason='ntp_marker_expired'");
+  await f.make().tick();
+  const rolling=()=>f.health().jobs.find(j=>j.kind==='rolling');
+  assert.equal(rolling().error,'clock_unreliable');
+  const retry=rolling().next;
+  await f.run(4);
+  assert.ok(f.time.now<retry);
+  assert.equal(rolling().error,null);
+  assert.equal(rolling().failures,0);
+  assert.equal(rolling().last,f.time.now);
+});
+
 test('wall steps in either direction pause intake until two independent successful clock samples',async()=>{
   const db=memory();
   let elapsed=0,offset=0,problem=null;

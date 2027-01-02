@@ -40,8 +40,9 @@ function createAudit(db,options,now=Date.now){
         FROM gmail_audit_jobs j JOIN gmail_accounts a ON a.id=j.account_id
         JOIN gmail_credentials c ON c.account_id=a.id
         WHERE a.enabled=1 AND a.removed_at IS NULL AND (a.cashin OR a.cashout) AND a.version=j.version
-        AND j.due<=? AND NOT EXISTS(SELECT 1 FROM gmail_audit_jobs b WHERE b.account_id=j.account_id AND b.until_at>?)
-        ORDER BY attempted,due,j.account_id,kind DESC LIMIT 1`).get(t,t);
+        AND (j.due<=? OR (j.error='clock_unreliable' AND ?=1))
+        AND NOT EXISTS(SELECT 1 FROM gmail_audit_jobs b WHERE b.account_id=j.account_id AND b.until_at>?)
+        ORDER BY attempted,due,j.account_id,kind DESC LIMIT 1`).get(t,clock.health(db,t).reason?0:1,t);
       if(!j)return;
       j.lease=randomUUID();
       db.prepare('UPDATE gmail_audit_jobs SET attempted=?,lease=?,until_at=? WHERE account_id=? AND kind=?')
